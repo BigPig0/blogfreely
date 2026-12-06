@@ -1,0 +1,774 @@
+package app
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"blogfreely/internal/db"
+	"blogfreely/internal/federation"
+	"blogfreely/internal/model"
+	"blogfreely/internal/security"
+)
+
+var themeNames = []string{"default", "paper", "dark", "mono"}
+
+func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	stats := map[string]int{}
+	stats["posts"], _ = a.store.CountPosts(0, "", 0)
+	stats["published"], _ = a.store.CountPosts(0, "published", 0)
+	stats["comments"], _ = a.store.CountComments("")
+	stats["pending"], _ = a.store.CountComments("pending")
+	stats["users"], _ = a.store.CountUsers()
+	stats["subscribers"], _ = a.store.CountSubscribers("confirmed")
+	recent, _ := a.store.ListComments("", 0, 8)
+	posts, _ := a.store.ListPosts(0, "", 0, 0, 8)
+	pending, _ := a.store.CountComments("pending")
+	a.render(w, r, 200, "admin_dashboard", &Page{
+		Title:    a.i18n.T(currentLang(r), "admin.dashboard"),
+		User:     u,
+		Stats:    stats,
+		Comments: recent,
+		Posts:    posts,
+		Message:  strconv.Itoa(pending),
+	})
+}
+
+func (a *App) blogsFor(u *model.User) []*model.Blog {
+	if u.IsAdmin() {
+		all, _ := a.store.ListBlogs()
+		return all
+	}
+	all, _ := a.store.BlogsByOwner(u.ID)
+	return all
+}
+
+func (a *App) canManageBlog(u *model.User, b *model.Blog) bool {
+	return u != nil && b != nil && (u.IsAdmin() || b.OwnerID == u.ID)
+}
+
+func (a *App) canEditPost(u *model.User, p *model.Post) bool {
+	if u == nil || p == nil {
+		return false
+	}
+	if u.IsAdmin() || p.AuthorID == u.ID {
+		return true
+	}
+	b, err := a.store.BlogByID(p.BlogID)
+	return err == nil && b.OwnerID == u.ID
+}
+
+func (a *App) adminPosts(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	page := pageParam(r)
+	status := r.URL.Query().Get("status")
+	if status != "draft" && status != "published" {
+		status = ""
+	}
+	authorID := int64(0)
+	if !u.IsAdmin() {
+		authorID = u.ID
+	}
+	const per = 30
+	posts, err := a.store.ListPosts(0, status, authorID, (page-1)*per, per)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total, _ := a.store.CountPosts(0, status, authorID)
+	a.render(w, r, 200, "admin_posts", &Page{
+		Title:      a.i18n.T(currentLang(r), "admin.posts"),
+		User:       u,
+		Posts:      posts,
+		Pagination: paginate(r, total, per, page),
+		Query:      status,
+	})
+}
+
+func (a *App) adminPostNew(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	blogs := a.blogsFor(u)
+	if len(blogs) == 0 {
+		if _, err := a.createBlogForUser(u, u.Username, "", currentLang(r)); err != nil {
+			a.renderError(w, r, 500, "error.server")
+			return
+		}
+		blogs = a.blogsFor(u)
+	}
+	selected := int64(0)
+	if len(blogs) > 0 {
+		selected = blogs[0].ID
+	}
+	if v := r.URL.Query().Get("blog"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			for _, b := range blogs {
+				if b.ID == n {
+					selected = n
+				}
+			}
+		}
+	}
+	a.render(w, r, 200, "admin_editor", &Page{
+		Title:   a.i18n.T(currentLang(r), "admin.new_post"),
+		User:    u,
+		Blogs:   blogs,
+		Blog:    blogByID(blogs, selected),
+		Form:    map[string]string{"status": "draft", "blog_id": strconv.FormatInt(selected, 10)},
+		Message: "new",
+	})
+}
+
+func blogByID(blogs []*model.Blog, id int64) *model.Blog {
+	for _, b := range blogs {
+		if b.ID == id {
+			return b
+		}
+	}
+	if len(blogs) > 0 {
+		return blogs[0]
+	}
+	return nil
+}
+
+func splitTags(s string) []string {
+	s = strings.ReplaceAll(s, "，", ",")
+	s = strings.ReplaceAll(s, ";", ",")
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func postForm(r *http.Request) (title, slug, summary, content, status, tags string, pinned bool, blogID int64) {
+	title = strings.TrimSpace(r.FormValue("title"))
+	slug = strings.TrimSpace(r.FormValue("slug"))
+	summary = strings.TrimSpace(r.FormValue("summary"))
+	content = r.FormValue("content_md")
+	status = r.FormValue("status")
+	if status != "published" {
+		status = "draft"
+	}
+	tags = r.FormValue("tags")
+	pinned = r.FormValue("pinned") == "1"
+	blogID, _ = strconv.ParseInt(r.FormValue("blog_id"), 10, 64)
+	return
+}
+
+func (a *App) uniqueSlug(blogID int64, base string, excludeID int64) string {
+	base = strings.Trim(base, "-")
+	if base == "" {
+		base = "post-" + strconv.FormatInt(time.Now().Unix(), 36)
+	}
+	for i := 0; i < 100; i++ {
+		candidate := base
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d", base, i+1)
+		}
+		if !a.store.SlugExists(blogID, candidate, excludeID) {
+			return candidate
+		}
+	}
+	return fmt.Sprintf("%s-%d", base, time.Now().UnixNano())
+}
+
+func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	title, slug, summary, content, status, tags, pinned, blogID := postForm(r)
+	blog, err := a.store.BlogByID(blogID)
+	if err != nil || !a.canManageBlog(u, blog) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	lang := currentLang(r)
+	form := map[string]string{"title": title, "slug": slug, "summary": summary, "content_md": content,
+		"status": status, "tags": tags, "blog_id": strconv.FormatInt(blogID, 10)}
+	if title == "" {
+		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
+			Blogs: a.blogsFor(u), Blog: blog, Form: form, Errors: []string{a.i18n.T(lang, "error.required")}})
+		return
+	}
+	if slug == "" {
+		slug = slugify(title)
+	}
+	slug = a.uniqueSlug(blog.ID, slug, 0)
+	html, text := a.md.Render(content)
+	p := &model.Post{
+		BlogID: blog.ID, AuthorID: u.ID, Slug: slug, Title: title, Summary: summary,
+		ContentMD: content, ContentHTML: html, ContentText: text, Status: status, Pinned: pinned,
+	}
+	if p.Status == "published" {
+		p.PublishedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	id, err := a.store.CreatePost(p)
+	if err != nil {
+		a.log.Error("create post", "err", err)
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	p.ID = id
+	p.BlogAlias = blog.Alias
+	p.BlogTitle = blog.Title
+	p.AuthorName = u.Name()
+	_ = a.store.SetPostTags(id, splitTags(tags))
+	if p.Status == "published" {
+		a.onPostPublished(p, blog, true)
+	}
+	http.Redirect(w, r, "/admin/posts?ok=admin.saved", http.StatusSeeOther)
+}
+
+func (a *App) adminPostEdit(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	p, err := a.store.PostByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	if !a.canEditPost(u, p) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	tags, _ := a.store.TagsForPost(p.ID)
+	blogs := a.blogsFor(u)
+	a.render(w, r, 200, "admin_editor", &Page{
+		Title: a.i18n.T(currentLang(r), "admin.edit_post"),
+		User:  u,
+		Post:  p,
+		Blog:  blogByID(blogs, p.BlogID),
+		Blogs: blogs,
+		Form: map[string]string{
+			"title": p.Title, "slug": p.Slug, "summary": p.Summary, "content_md": p.ContentMD,
+			"status": p.Status, "tags": strings.Join(tags, ", "), "blog_id": strconv.FormatInt(p.BlogID, 10),
+			"pinned": boolString(p.Pinned),
+		},
+	})
+}
+
+func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	p, err := a.store.PostByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	if !a.canEditPost(u, p) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	title, slug, summary, content, status, tags, pinned, blogID := postForm(r)
+	blog, err := a.store.BlogByID(blogID)
+	if err != nil || !a.canManageBlog(u, blog) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	lang := currentLang(r)
+	if title == "" {
+		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.edit_post"), User: u,
+			Post: p, Blog: blog, Blogs: a.blogsFor(u), Form: map[string]string{"title": title, "content_md": content},
+			Errors: []string{a.i18n.T(lang, "error.required")}})
+		return
+	}
+	if slug == "" {
+		slug = slugify(title)
+	}
+	slug = a.uniqueSlug(blog.ID, slug, p.ID)
+	wasPublished := p.Status == "published"
+	p.BlogID = blog.ID
+	p.Slug = slug
+	p.Title = title
+	p.Summary = summary
+	p.ContentMD = content
+	p.ContentHTML, p.ContentText = a.md.Render(content)
+	p.Status = status
+	p.Pinned = pinned
+	if status == "published" && p.PublishedAt == "" {
+		p.PublishedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := a.store.UpdatePost(p); err != nil {
+		a.log.Error("update post", "err", err)
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	_ = a.store.SetPostTags(p.ID, splitTags(tags))
+	p.BlogAlias = blog.Alias
+	p.BlogTitle = blog.Title
+	p.AuthorName = u.Name()
+	if p.Status == "published" {
+		a.onPostPublished(p, blog, !wasPublished)
+	}
+	http.Redirect(w, r, "/admin/posts?ok=admin.saved", http.StatusSeeOther)
+}
+
+func (a *App) adminPostDelete(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	p, err := a.store.PostByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	if !a.canEditPost(u, p) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	if p.APID != "" {
+		if blog, err := a.store.BlogByID(p.BlogID); err == nil {
+			a.federateDelete(p, blog)
+		}
+	}
+	_ = a.store.DeletePost(id)
+	http.Redirect(w, r, "/admin/posts?ok=admin.deleted", http.StatusSeeOther)
+}
+
+func (a *App) adminPreview(w http.ResponseWriter, r *http.Request) {
+	if a.requireUser(w, r) == nil {
+		return
+	}
+	html, _ := a.md.Render(r.FormValue("content_md"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]string{"html": html})
+}
+
+// ---------- users ----------
+
+func (a *App) adminUsers(w http.ResponseWriter, r *http.Request) {
+	u := a.requireAdmin(w, r)
+	if u == nil {
+		return
+	}
+	users, err := a.store.ListUsers()
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	a.render(w, r, 200, "admin_users", &Page{
+		Title: a.i18n.T(currentLang(r), "admin.users"),
+		User:  u,
+		Users: users,
+	})
+}
+
+func (a *App) adminUserCreate(w http.ResponseWriter, r *http.Request) {
+	u := a.requireAdmin(w, r)
+	if u == nil {
+		return
+	}
+	username := strings.TrimSpace(r.FormValue("username"))
+	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	display := strings.TrimSpace(r.FormValue("display_name"))
+	password := r.FormValue("password")
+	role := r.FormValue("role")
+	if role != "admin" {
+		role = "author"
+	}
+	if !validUsername(username) || !validEmail(email) || len(password) < 8 {
+		http.Redirect(w, r, "/admin/users?err=error.bad_request", http.StatusSeeOther)
+		return
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		http.Redirect(w, r, "/admin/users?err=error.server", http.StatusSeeOther)
+		return
+	}
+	if display == "" {
+		display = username
+	}
+	newUser := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: display,
+		Role: role, Status: "active", Language: a.defaultLang(), EmailVerified: true}
+	id, err := a.store.CreateUser(newUser)
+	if err != nil {
+		if db.IsUnique(err) {
+			http.Redirect(w, r, "/admin/users?err=auth.username_taken", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/admin/users?err=error.server", http.StatusSeeOther)
+		return
+	}
+	newUser.ID = id
+	if _, err := a.createBlogForUser(newUser, username, "", a.defaultLang()); err != nil {
+		a.log.Warn("create user blog", "err", err)
+	}
+	http.Redirect(w, r, "/admin/users?ok=admin.saved", http.StatusSeeOther)
+}
+
+func (a *App) adminUserUpdate(w http.ResponseWriter, r *http.Request) {
+	admin := a.requireAdmin(w, r)
+	if admin == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	target, err := a.store.UserByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	role := r.FormValue("role")
+	status := r.FormValue("status")
+	if role != "admin" {
+		role = "author"
+	}
+	if status != "disabled" {
+		status = "active"
+	}
+	if target.ID == admin.ID {
+		// Never allow the last admin to lock themselves out.
+		role = target.Role
+		status = "active"
+	}
+	if err := a.store.SetUserRoleStatus(id, role, status); err != nil {
+		http.Redirect(w, r, "/admin/users?err=error.server", http.StatusSeeOther)
+		return
+	}
+	if pw := r.FormValue("password"); pw != "" {
+		if len(pw) < 8 {
+			http.Redirect(w, r, "/admin/users?err=auth.password_short", http.StatusSeeOther)
+			return
+		}
+		hash, err := security.HashPassword(pw)
+		if err == nil {
+			_ = a.store.SetPassword(id, hash)
+			_ = a.store.DeleteUserSessions(id)
+		}
+	}
+	http.Redirect(w, r, "/admin/users?ok=admin.saved", http.StatusSeeOther)
+}
+
+// ---------- blogs ----------
+
+func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	blogs := a.blogsFor(u)
+	var users []*model.User
+	if u.IsAdmin() {
+		users, _ = a.store.ListUsers()
+	}
+	a.render(w, r, 200, "admin_blogs", &Page{
+		Title: a.i18n.T(currentLang(r), "admin.blogs"),
+		User:  u,
+		Blogs: blogs,
+		Users: users,
+	})
+}
+
+func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	ownerID := u.ID
+	if u.IsAdmin() {
+		if v, err := strconv.ParseInt(r.FormValue("owner_id"), 10, 64); err == nil && v > 0 {
+			ownerID = v
+		}
+	}
+	owner, err := a.store.UserByID(ownerID)
+	if err != nil {
+		http.Redirect(w, r, "/admin/blogs?err=error.bad_request", http.StatusSeeOther)
+		return
+	}
+	alias := strings.ToLower(strings.TrimSpace(r.FormValue("alias")))
+	title := strings.TrimSpace(r.FormValue("title"))
+	if !aliasAvailable(alias) || title == "" {
+		http.Redirect(w, r, "/admin/blogs?err=error.bad_request", http.StatusSeeOther)
+		return
+	}
+	if _, err := a.store.BlogByAlias(alias); err == nil {
+		http.Redirect(w, r, "/admin/blogs?err=error.slug_taken", http.StatusSeeOther)
+		return
+	}
+	b := &model.Blog{OwnerID: owner.ID, Alias: alias, Title: title,
+		Description: strings.TrimSpace(r.FormValue("description")), Theme: "default",
+		Language: a.defaultLang(), APEnabled: a.cfg.Federation.Enabled}
+	if b.APEnabled {
+		priv, pub, err := federation.GenerateKeyPair()
+		if err == nil {
+			b.APPrivateKey, b.APPublicKey = priv, pub
+		}
+	}
+	if _, err := a.store.CreateBlog(b); err != nil {
+		http.Redirect(w, r, "/admin/blogs?err=error.server", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/blogs?ok=admin.saved", http.StatusSeeOther)
+}
+
+func (a *App) adminBlogUpdate(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	b, err := a.store.BlogByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	if !a.canManageBlog(u, b) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		http.Redirect(w, r, "/admin/blogs?err=error.required", http.StatusSeeOther)
+		return
+	}
+	b.Title = title
+	b.Description = strings.TrimSpace(r.FormValue("description"))
+	if th := r.FormValue("theme"); validThemeName(th) {
+		b.Theme = th
+	}
+	b.CustomCSS = r.FormValue("custom_css")
+	b.Language = r.FormValue("language")
+	b.APEnabled = r.FormValue("ap_enabled") == "1"
+	if b.APEnabled && b.APPrivateKey == "" {
+		priv, pub, err := federation.GenerateKeyPair()
+		if err == nil {
+			_ = a.store.SetBlogKeys(b.ID, priv, pub)
+			b.APPrivateKey, b.APPublicKey = priv, pub
+		}
+	}
+	if err := a.store.UpdateBlog(b); err != nil {
+		http.Redirect(w, r, "/admin/blogs?err=error.server", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/blogs?ok=admin.saved", http.StatusSeeOther)
+}
+
+// ---------- media ----------
+
+func (a *App) adminMedia(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	page := pageParam(r)
+	const per = 40
+	media, err := a.store.ListMedia((page-1)*per, per)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total, _ := a.store.CountAll("media")
+	a.render(w, r, 200, "admin_media", &Page{
+		Title:      a.i18n.T(currentLang(r), "admin.media"),
+		User:       u,
+		Media:      media,
+		Pagination: paginate(r, total, per, page),
+	})
+}
+
+func (a *App) adminUpload(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	limit := int64(a.cfg.MaxUploadMB) << 20
+	r.Body = http.MaxBytesReader(w, r.Body, limit+1<<20)
+	if err := r.ParseMultipartForm(limit); err != nil {
+		a.uploadError(w, r, "error.upload_size")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		a.uploadError(w, r, "error.bad_request")
+		return
+	}
+	defer file.Close()
+	if header.Size > limit {
+		a.uploadError(w, r, "error.upload_size")
+		return
+	}
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	head = head[:n]
+	ctype := http.DetectContentType(head)
+	ext := map[string]string{
+		"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+		"image/webp": ".webp",
+	}[ctype]
+	if ext == "" && strings.HasSuffix(strings.ToLower(header.Filename), ".svg") {
+		ext = ".svg"
+		ctype = "image/svg+xml"
+	}
+	if ext == "" {
+		a.uploadError(w, r, "error.upload_type")
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		a.uploadError(w, r, "error.server")
+		return
+	}
+	now := time.Now().UTC()
+	rel := filepath.Join(now.Format("2006"), now.Format("01"))
+	dir := filepath.Join(a.cfg.MediaDir(), rel)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		a.uploadError(w, r, "error.server")
+		return
+	}
+	name, err := security.RandomToken(12)
+	if err != nil {
+		a.uploadError(w, r, "error.server")
+		return
+	}
+	cleanName := name + ext
+	full := filepath.Join(dir, cleanName)
+	dst, err := os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		a.uploadError(w, r, "error.server")
+		return
+	}
+	written, err := io.Copy(dst, io.LimitReader(file, limit+1))
+	closeErr := dst.Close()
+	if err != nil || closeErr != nil || written > limit {
+		_ = os.Remove(full)
+		a.uploadError(w, r, "error.upload_size")
+		return
+	}
+	relPath := filepath.ToSlash(filepath.Join(rel, cleanName))
+	m := &model.Media{UploaderID: u.ID, Filename: header.Filename, Path: relPath, MIME: ctype, Size: written}
+	if _, err := a.store.CreateMedia(m); err != nil {
+		_ = os.Remove(full)
+		a.uploadError(w, r, "error.server")
+		return
+	}
+	wantJSON := r.URL.Query().Get("json") == "1" || strings.Contains(r.Header.Get("Accept"), "application/json")
+	if wantJSON {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"url": "/media/" + relPath, "path": relPath, "mime": ctype,
+		})
+		return
+	}
+	http.Redirect(w, r, "/admin/media?ok=admin.saved", http.StatusSeeOther)
+}
+
+func (a *App) uploadError(w http.ResponseWriter, r *http.Request, key string) {
+	if r.URL.Query().Get("json") == "1" || strings.Contains(r.Header.Get("Accept"), "application/json") {
+		a.apiError(w, 400, a.i18n.T(currentLang(r), key))
+		return
+	}
+	http.Redirect(w, r, "/admin/media?err="+key, http.StatusSeeOther)
+}
+
+func (a *App) adminMediaDelete(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	m, err := a.store.MediaByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	if !u.IsAdmin() && m.UploaderID != u.ID {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	if _, err := a.store.DeleteMedia(id); err != nil {
+		http.Redirect(w, r, "/admin/media?err=error.server", http.StatusSeeOther)
+		return
+	}
+	_ = os.Remove(filepath.Join(a.cfg.MediaDir(), filepath.FromSlash(m.Path)))
+	http.Redirect(w, r, "/admin/media?ok=admin.deleted", http.StatusSeeOther)
+}
+
+// ---------- settings ----------
+
+func (a *App) adminSettings(w http.ResponseWriter, r *http.Request) {
+	u := a.requireAdmin(w, r)
+	if u == nil {
+		return
+	}
+	settings, _ := a.store.Settings()
+	a.render(w, r, 200, "admin_settings", &Page{
+		Title:    a.i18n.T(currentLang(r), "admin.settings"),
+		User:     u,
+		Settings: settings,
+		Tags:     themeOptions(),
+	})
+}
+
+func themeOptions() []map[string]any {
+	out := make([]map[string]any, 0, len(themeNames))
+	for _, n := range themeNames {
+		out = append(out, map[string]any{"name": n, "slug": n})
+	}
+	return out
+}
+
+func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
+	if a.requireAdmin(w, r) == nil {
+		return
+	}
+	siteName := strings.TrimSpace(r.FormValue("site_name"))
+	if siteName == "" {
+		http.Redirect(w, r, "/admin/settings?err=error.required", http.StatusSeeOther)
+		return
+	}
+	theme := r.FormValue("default_theme")
+	if !validThemeName(theme) {
+		theme = "default"
+	}
+	lang := r.FormValue("default_language")
+	kv := map[string]string{
+		"site_name":           siteName,
+		"site_description":    strings.TrimSpace(r.FormValue("site_description")),
+		"default_language":    lang,
+		"default_theme":       theme,
+		"comments_enabled":    checkbox(r, "comments_enabled"),
+		"comments_guest":      checkbox(r, "comments_guest"),
+		"comments_moderation": checkbox(r, "comments_moderation"),
+		"registration_open":   checkbox(r, "registration_open"),
+		"newsletter_auto":     checkbox(r, "newsletter_auto"),
+	}
+	if err := a.store.SetSettings(kv); err != nil {
+		http.Redirect(w, r, "/admin/settings?err=error.server", http.StatusSeeOther)
+		return
+	}
+	a.setCookie(w, langCookie, lang, 365*24*60*60)
+	http.Redirect(w, r, "/admin/settings?ok=admin.saved", http.StatusSeeOther)
+}
+
+func checkbox(r *http.Request, name string) string {
+	if r.FormValue(name) == "1" {
+		return "1"
+	}
+	return "0"
+}

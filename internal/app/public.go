@@ -1,0 +1,302 @@
+package app
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+)
+
+const postsPerPage = 10
+
+func (a *App) home(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	page := pageParam(r)
+	posts, err := a.store.ListPosts(0, "published", 0, (page-1)*postsPerPage, postsPerPage)
+	if err != nil {
+		a.log.Error("home posts", "err", err)
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total, _ := a.store.CountPosts(0, "published", 0)
+	tags, _ := a.store.ListTags(20)
+	stats := map[string]int{}
+	stats["posts"], _ = a.store.CountPosts(0, "published", 0)
+	stats["users"], _ = a.store.CountUsers()
+	stats["comments"], _ = a.store.CountComments("approved")
+	if t, err := a.store.CountSubscribers("confirmed"); err == nil {
+		stats["subscribers"] = t
+	}
+	a.render(w, r, 200, "home", &Page{
+		Title:       a.siteName(),
+		Description: a.siteDescription(),
+		Posts:       posts,
+		Tags:        tags,
+		Stats:       stats,
+		Pagination:  paginate(r, total, postsPerPage, page),
+	})
+}
+
+func (a *App) blogDispatch(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(r.PathValue("rest"), "/")
+	switch {
+	case rest == "":
+		a.blogHome(w, r)
+	case rest == "archive":
+		a.blogArchive(w, r)
+	case rest == "feed" || rest == "feed.xml":
+		a.blogFeed(w, r)
+	case strings.HasPrefix(rest, "tag/"):
+		tag := strings.TrimPrefix(rest, "tag/")
+		if tag == "" || strings.Contains(tag, "/") {
+			a.renderError(w, r, 404, "error.not_found")
+			return
+		}
+		r.SetPathValue("tag", tag)
+		a.blogTag(w, r)
+	case rest == "" || strings.Contains(rest, "/"):
+		a.renderError(w, r, 404, "error.not_found")
+	default:
+		r.SetPathValue("slug", rest)
+		a.postPage(w, r)
+	}
+}
+
+func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
+	alias := r.PathValue("blog")
+	blog, err := a.store.BlogByAlias(alias)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			a.renderError(w, r, 404, "error.not_found")
+			return
+		}
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	page := pageParam(r)
+	posts, err := a.store.ListPosts(blog.ID, "published", 0, (page-1)*postsPerPage, postsPerPage)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total, _ := a.store.CountPosts(blog.ID, "published", 0)
+	followers, _ := a.store.CountFollowers(blog.ID)
+	u := currentUser(r)
+	a.render(w, r, 200, "blog", &Page{
+		Title:       blog.Title + " — " + a.siteName(),
+		Description: blog.Description,
+		Blog:        blog,
+		Posts:       posts,
+		Pagination:  paginate(r, total, postsPerPage, page),
+		Followers:   followers,
+		Handle:      "@" + blog.Alias + "@" + a.host,
+		IsOwner:     u != nil && (u.IsAdmin() || u.ID == blog.OwnerID),
+	})
+}
+
+func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
+	alias := r.PathValue("blog")
+	slug := r.PathValue("slug")
+	post, err := a.store.PostBySlug(alias, slug)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			a.renderError(w, r, 404, "error.not_found")
+			return
+		}
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	blog, err := a.store.BlogByAlias(alias)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	u := currentUser(r)
+	isOwner := u != nil && (u.IsAdmin() || u.ID == post.AuthorID)
+	if post.Status != "published" && !isOwner {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	tags, _ := a.store.TagsForPost(post.ID)
+	post.Tags = tags
+	comments, err := a.store.ApprovedCommentsForPost(post.ID)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	commentsOn := a.store.BoolSetting("comments_enabled", true)
+	var parentID int64
+	if v := r.URL.Query().Get("reply"); v != "" {
+		_, _ = fmtSscan(v, &parentID)
+	}
+	a.render(w, r, 200, "post", &Page{
+		Title:         post.Title + " — " + blog.Title,
+		Description:   post.Summary,
+		Canonical:     a.abs("/" + blog.Alias + "/" + post.Slug),
+		Blog:          blog,
+		Post:          post,
+		Comments:      comments,
+		CommentsOn:    commentsOn,
+		GuestComments: a.store.BoolSetting("comments_guest", false),
+		ParentID:      parentID,
+		IsOwner:       isOwner,
+	})
+}
+
+func fmtSscan(s string, dst *int64) (int, error) {
+	var n int64
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, errors.New("not a number")
+		}
+		n = n*10 + int64(r-'0')
+		if n > 1<<40 {
+			return 0, errors.New("too large")
+		}
+	}
+	*dst = n
+	return 1, nil
+}
+
+func (a *App) archive(w http.ResponseWriter, r *http.Request) {
+	page := pageParam(r)
+	const per = 50
+	posts, err := a.store.ListPosts(0, "published", 0, (page-1)*per, per)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total, _ := a.store.CountPosts(0, "published", 0)
+	years, _ := a.store.PublishedYears()
+	a.render(w, r, 200, "archive", &Page{
+		Title:      a.i18n.T(currentLang(r), "nav.archive") + " — " + a.siteName(),
+		Posts:      posts,
+		Pagination: paginate(r, total, per, page),
+		YearCounts: years,
+	})
+}
+
+func (a *App) blogArchive(w http.ResponseWriter, r *http.Request) {
+	alias := r.PathValue("blog")
+	blog, err := a.store.BlogByAlias(alias)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	page := pageParam(r)
+	const per = 50
+	posts, _ := a.store.ListPosts(blog.ID, "published", 0, (page-1)*per, per)
+	total, _ := a.store.CountPosts(blog.ID, "published", 0)
+	years, _ := a.store.PublishedYears()
+	a.render(w, r, 200, "archive", &Page{
+		Title:      a.i18n.T(currentLang(r), "nav.archive") + " — " + blog.Title,
+		Blog:       blog,
+		Posts:      posts,
+		Pagination: paginate(r, total, per, page),
+		YearCounts: years,
+	})
+}
+
+func (a *App) tagPage(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	page := pageParam(r)
+	posts, err := a.store.PostsByTag(0, slug, (page-1)*postsPerPage, postsPerPage)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total, _ := a.store.CountPostsByTag(0, slug)
+	a.render(w, r, 200, "tag", &Page{
+		Title:      "#" + slug + " — " + a.siteName(),
+		Posts:      posts,
+		Pagination: paginate(r, total, postsPerPage, page),
+		Query:      slug,
+	})
+}
+
+func (a *App) blogTag(w http.ResponseWriter, r *http.Request) {
+	alias := r.PathValue("blog")
+	blog, err := a.store.BlogByAlias(alias)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	slug := r.PathValue("tag")
+	page := pageParam(r)
+	posts, _ := a.store.PostsByTag(blog.ID, slug, (page-1)*postsPerPage, postsPerPage)
+	total, _ := a.store.CountPostsByTag(blog.ID, slug)
+	a.render(w, r, 200, "tag", &Page{
+		Title:      "#" + slug + " — " + blog.Title,
+		Blog:       blog,
+		Posts:      posts,
+		Pagination: paginate(r, total, postsPerPage, page),
+		Query:      slug,
+	})
+}
+
+func (a *App) searchPage(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	lang := currentLang(r)
+	p := &Page{
+		Title: a.i18n.T(lang, "search.title") + " — " + a.siteName(),
+		Query: q,
+	}
+	if q == "" {
+		a.render(w, r, 200, "search", p)
+		return
+	}
+	if utf8.RuneCountInString(q) < 2 {
+		p.Errors = []string{a.i18n.T(lang, "search.min_chars")}
+		a.render(w, r, 200, "search", p)
+		return
+	}
+	results, err := a.store.Search(q, 30)
+	if err != nil {
+		a.log.Error("search", "err", err)
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	for i := range results {
+		results[i].Snippet = safeSnippet(results[i].Snippet)
+	}
+	p.Results = results
+	a.render(w, r, 200, "search", p)
+}
+
+// safeSnippet escapes HTML then restores the FTS <mark> sentinels.
+func safeSnippet(s string) string {
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	s = strings.ReplaceAll(s, "\x01", "<mark>")
+	s = strings.ReplaceAll(s, "\x02", "</mark>")
+	return s
+}
+
+func (a *App) media(w http.ResponseWriter, r *http.Request) {
+	rel := r.PathValue("path")
+	if rel == "" || strings.Contains(rel, "\x00") {
+		http.NotFound(w, r)
+		return
+	}
+	clean := filepath.Clean("/" + rel)
+	if strings.Contains(clean, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	full := filepath.Join(a.cfg.MediaDir(), clean)
+	root, _ := filepath.Abs(a.cfg.MediaDir())
+	abs, err := filepath.Abs(full)
+	if err != nil || !strings.HasPrefix(abs, root+string(os.PathSeparator)) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	http.ServeFile(w, r, abs)
+}

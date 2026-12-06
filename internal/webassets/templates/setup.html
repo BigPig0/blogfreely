@@ -1,0 +1,26 @@
+{{define "setup"}}{{template "head" .}}
+<main id="main" class="wrap auth-wrap">
+  <div class="auth-card">
+    <p class="eyebrow">Blogfreely</p>
+    <h1>{{t "setup.title"}}</h1>
+    <p class="muted">{{t "setup.hint"}}</p>
+    {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+    <form method="post" action="/setup" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>{{t "setup.site_name"}}
+        <input type="text" name="site_name" value="{{index .Form "site_name"}}" required autofocus>
+      </label>
+      <label>{{t "setup.admin_username"}}
+        <input type="text" name="username" value="{{index .Form "username"}}" pattern="[A-Za-z0-9_-]{2,32}" required>
+      </label>
+      <label>{{t "setup.admin_email"}}
+        <input type="email" name="email" value="{{index .Form "email"}}" required>
+      </label>
+      <label>{{t "setup.admin_password"}}
+        <input type="password" name="password" minlength="8" required>
+      </label>
+      <button class="btn btn-block" type="submit">{{t "setup.create"}}</button>
+    </form>
+  </div>
+</main>
+{{template "footer" .}}{{end}}

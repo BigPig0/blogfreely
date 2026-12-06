@@ -1,0 +1,62 @@
+{{define "admin_comments"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head">
+  <h1>{{t "admin.comments"}}</h1>
+  <span class="badge">{{index .Stats "pending"}} {{t "common.pending"}}</span>
+</div>
+{{template "flash" .}}
+<div class="filter-bar">
+  <a class="chip {{if eq .Query ""}}active{{end}}" href="/admin/comments">{{t "common.all"}}</a>
+  <a class="chip {{if eq .Query "pending"}}active{{end}}" href="/admin/comments?status=pending">{{t "common.pending"}}</a>
+  <a class="chip {{if eq .Query "approved"}}active{{end}}" href="/admin/comments?status=approved">{{t "common.approved"}}</a>
+  <a class="chip {{if eq .Query "spam"}}active{{end}}" href="/admin/comments?status=spam">{{t "common.spam"}}</a>
+</div>
+<div class="comment-admin-list">
+{{range .Comments}}
+  <article class="panel comment-admin">
+    <div class="comment-admin-head">
+      <div>
+        <strong>{{.AuthorName}}</strong>
+        {{if .AuthorEmail}}<span class="muted small">{{.AuthorEmail}}</span>{{end}}
+        <span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span>
+      </div>
+      <a class="small" href="/{{.BlogAlias}}/{{.PostSlug}}#comment-{{.ID}}">{{.PostTitle}} ↗</a>
+    </div>
+    <div class="comment-body">{{safeHTML .Content}}</div>
+    <div class="comment-admin-foot">
+      <div class="form-row">
+        {{if ne .Status "approved"}}
+        <form method="post" action="/admin/comments/{{.ID}}/status" class="inline-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="status" value="approved">
+          <button class="btn btn-sm" type="submit">{{t "admin.approve"}}</button>
+        </form>
+        {{end}}
+        {{if ne .Status "spam"}}
+        <form method="post" action="/admin/comments/{{.ID}}/status" class="inline-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="status" value="spam">
+          <button class="btn btn-sm btn-ghost" type="submit">{{t "admin.mark_spam"}}</button>
+        </form>
+        {{end}}
+        <form method="post" action="/admin/comments/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+        </form>
+      </div>
+      <details class="reply-box">
+        <summary>{{t "admin.reply"}}</summary>
+        <form method="post" action="/admin/comments/{{.ID}}/reply" class="stack">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <textarea name="content" rows="3" required placeholder="{{t "post.comment_placeholder"}}"></textarea>
+          <button class="btn btn-sm" type="submit">{{t "common.send"}}</button>
+        </form>
+      </details>
+    </div>
+  </article>
+{{end}}
+{{if not .Comments}}<p class="empty">{{t "common.none"}}</p>{{end}}
+</div>
+{{template "pagination" .}}
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

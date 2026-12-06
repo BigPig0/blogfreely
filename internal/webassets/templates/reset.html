@@ -1,0 +1,21 @@
+{{define "reset"}}{{template "head" .}}
+<main id="main" class="wrap auth-wrap">
+  <div class="auth-card">
+    <h1>{{t "auth.reset_title"}}</h1>
+    <p class="muted">{{t "auth.reset_hint"}}</p>
+    {{template "flash" .}}
+    {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+    <form method="post" action="/reset" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="token" value="{{index .Form "token"}}">
+      <label>{{t "auth.new_password"}}
+        <input type="password" name="password" minlength="8" autocomplete="new-password" required autofocus>
+      </label>
+      <label>{{t "auth.password_confirm"}}
+        <input type="password" name="password_confirm" minlength="8" autocomplete="new-password" required>
+      </label>
+      <button class="btn btn-block" type="submit">{{t "common.save"}}</button>
+    </form>
+  </div>
+</main>
+{{template "footer" .}}{{end}}

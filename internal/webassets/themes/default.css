@@ -1,0 +1,6 @@
+/* Default theme: clean blue accents on white. */
+:root {
+  --accent: #2563eb;
+  --accent-soft: #e8efff;
+}
+.brand-mark { background: linear-gradient(135deg, #2563eb, #7c3aed); }

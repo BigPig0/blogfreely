@@ -1,0 +1,72 @@
+{{define "profile"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head">
+  <div>
+    <h1>{{t "admin.profile"}}</h1>
+    <p class="muted">{{.User.Username}}</p>
+  </div>
+</div>
+{{template "flash" .}}
+{{if .APIToken}}
+<div class="panel token-reveal">
+  <h3>{{t "auth.api_token_created"}}</h3>
+  <code class="token-value">{{.APIToken}}</code>
+  <p class="muted">{{t "auth.api_token_hint"}}</p>
+</div>
+{{end}}
+<div class="admin-grid-2">
+  <section class="panel">
+    <h2>{{t "admin.profile"}}</h2>
+    <form method="post" action="/admin/profile" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>{{t "auth.display_name"}}<input type="text" name="display_name" value="{{.User.DisplayName}}" required maxlength="80"></label>
+      <label>{{t "common.email"}}<input type="email" name="email" value="{{.User.Email}}" required></label>
+      <label>{{t "common.language"}}
+        <select name="language">
+          <option value="zh-CN" {{if eq .User.Language "zh-CN"}}selected{{end}}>简体中文</option>
+          <option value="en" {{if eq .User.Language "en"}}selected{{end}}>English</option>
+        </select>
+      </label>
+      <button class="btn" type="submit">{{t "common.save"}}</button>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>{{t "auth.change_password"}}</h2>
+    <form method="post" action="/admin/profile/password" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>{{t "auth.current_password"}}<input type="password" name="current_password" required autocomplete="current-password"></label>
+      <label>{{t "auth.new_password"}}<input type="password" name="new_password" minlength="8" required autocomplete="new-password"></label>
+      <label>{{t "auth.password_confirm"}}<input type="password" name="new_password_confirm" minlength="8" required autocomplete="new-password"></label>
+      <button class="btn" type="submit">{{t "common.save"}}</button>
+    </form>
+  </section>
+</div>
+<section class="panel">
+  <h2>{{t "auth.api_tokens"}}</h2>
+  <form method="post" action="/admin/profile/tokens" class="inline-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="text" name="name" placeholder="{{t "auth.api_token_name"}}" required maxlength="60">
+    <button class="btn" type="submit">{{t "common.create"}}</button>
+  </form>
+  <table class="table">
+    <thead><tr><th>{{t "auth.api_token_name"}}</th><th>{{t "common.date"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .APITokens}}
+      <tr>
+        <td>{{.name}}</td>
+        <td>{{date .created}}</td>
+        <td>
+          <form method="post" action="/admin/profile/tokens/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="name" value="{{.name}}">
+            <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    {{if not .APITokens}}<tr><td colspan="3" class="muted">{{t "common.none"}}</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

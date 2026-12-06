@@ -1,0 +1,22 @@
+{{define "subscribe"}}{{template "head" .}}
+<main id="main" class="wrap auth-wrap">
+  <div class="auth-card">
+    <h1>{{t "newsletter.title"}}</h1>
+    <p class="muted">{{t "newsletter.subscribe_hint"}}</p>
+    {{template "flash" .}}
+    {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+    <form method="post" action="/subscribe" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <label>{{t "common.name"}} <span class="muted">({{t "common.optional"}})</span>
+        <input type="text" name="name" value="{{index .Form "name"}}" maxlength="80">
+      </label>
+      <label>{{t "common.email"}}
+        <input type="email" name="email" value="{{index .Form "email"}}" placeholder="{{t "newsletter.email_placeholder"}}" required autofocus>
+      </label>
+      <button class="btn btn-block" type="submit">{{t "newsletter.subscribe"}}</button>
+    </form>
+    <p class="muted small">{{t "newsletter.footer"}}</p>
+  </div>
+</main>
+{{template "footer" .}}{{end}}

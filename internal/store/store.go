@@ -1,0 +1,341 @@
+// Package store contains all SQLite access for Blogfreely.
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"blogfreely/internal/model"
+)
+
+// Store wraps the database.
+type Store struct {
+	DB *sql.DB
+}
+
+func New(db *sql.DB) *Store { return &Store{DB: db} }
+
+func (s *Store) Close() error { return s.DB.Close() }
+
+func nowRFC() string { return time.Now().UTC().Format(time.RFC3339) }
+func futureRFC(d time.Duration) string {
+	return time.Now().UTC().Add(d).Format(time.RFC3339)
+}
+
+// ---------- users ----------
+
+const userCols = `id, username, email, password_hash, display_name, role, status,
+	language, email_verified, created_at, updated_at, last_login_at`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanUser(sc scanner) (*model.User, error) {
+	var u model.User
+	var verified int
+	err := sc.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.DisplayName,
+		&u.Role, &u.Status, &u.Language, &verified, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
+	if err != nil {
+		return nil, err
+	}
+	u.EmailVerified = verified == 1
+	return &u, nil
+}
+
+func (s *Store) CreateUser(u *model.User) (int64, error) {
+	now := nowRFC()
+	if u.CreatedAt == "" {
+		u.CreatedAt = now
+	}
+	u.UpdatedAt = now
+	if u.Role == "" {
+		u.Role = "author"
+	}
+	if u.Status == "" {
+		u.Status = "active"
+	}
+	res, err := s.DB.Exec(`INSERT INTO users
+		(username,email,password_hash,display_name,role,status,language,email_verified,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.Language, boolInt(u.EmailVerified), u.CreatedAt, u.UpdatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) UserByID(id int64) (*model.User, error) {
+	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`, id))
+}
+
+func (s *Store) UserByUsername(username string) (*model.User, error) {
+	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
+}
+
+func (s *Store) UserByEmail(email string) (*model.User, error) {
+	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE email=?`, email))
+}
+
+// UserByLogin matches username or email, case-insensitively.
+func (s *Store) UserByLogin(login string) (*model.User, error) {
+	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE username=? OR email=?`, login, login))
+}
+
+func (s *Store) CountUsers() (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+func (s *Store) ListUsers() ([]*model.User, error) {
+	rows, err := s.DB.Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateUserProfile(id int64, display, email, lang string) error {
+	_, err := s.DB.Exec(`UPDATE users SET display_name=?, email=?, language=?, updated_at=? WHERE id=?`,
+		display, email, lang, nowRFC(), id)
+	return err
+}
+
+func (s *Store) SetPassword(id int64, hash string) error {
+	_, err := s.DB.Exec(`UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, nowRFC(), id)
+	return err
+}
+
+func (s *Store) SetUserRoleStatus(id int64, role, status string) error {
+	_, err := s.DB.Exec(`UPDATE users SET role=?, status=?, updated_at=? WHERE id=?`, role, status, nowRFC(), id)
+	return err
+}
+
+func (s *Store) SetEmailVerified(id int64) error {
+	_, err := s.DB.Exec(`UPDATE users SET email_verified=1, updated_at=? WHERE id=?`, nowRFC(), id)
+	return err
+}
+
+func (s *Store) TouchLogin(id int64) {
+	_, _ = s.DB.Exec(`UPDATE users SET last_login_at=? WHERE id=?`, nowRFC(), id)
+}
+
+func (s *Store) DeleteUser(id int64) error {
+	_, err := s.DB.Exec(`DELETE FROM users WHERE id=?`, id)
+	return err
+}
+
+// ---------- settings ----------
+
+func (s *Store) Setting(key, def string) string {
+	var v string
+	err := s.DB.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return def
+	}
+	return v
+}
+
+func (s *Store) BoolSetting(key string, def bool) bool {
+	v := s.Setting(key, "")
+	if v == "" {
+		return def
+	}
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func (s *Store) IntSetting(key string, def int) int {
+	v := s.Setting(key, "")
+	if v == "" {
+		return def
+	}
+	var n int
+	if _, err := fmt.Sscanf(v, "%d", &n); err != nil {
+		return def
+	}
+	return n
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.DB.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) SetSettings(kv map[string]string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for k, v := range kv {
+		if _, err := tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) Settings() (map[string]string, error) {
+	rows, err := s.DB.Query(`SELECT key, value FROM settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+// ---------- sessions ----------
+
+func (s *Store) CreateSession(sess *model.Session) error {
+	if sess.CreatedAt == "" {
+		sess.CreatedAt = nowRFC()
+	}
+	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,csrf_token,ip,user_agent,created_at,expires_at)
+		VALUES(?,?,?,?,?,?,?)`, sess.TokenHash, sess.UserID, sess.CSRFToken, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt)
+	return err
+}
+
+// SessionWithUser returns the session and its user, or sql.ErrNoRows.
+func (s *Store) SessionWithUser(tokenHash string) (*model.Session, *model.User, error) {
+	var sess model.Session
+	var uid int64
+	err := s.DB.QueryRow(`SELECT token_hash,user_id,csrf_token,ip,user_agent,created_at,expires_at
+		FROM sessions WHERE token_hash=? AND expires_at > ?`, tokenHash, nowRFC()).
+		Scan(&sess.TokenHash, &uid, &sess.CSRFToken, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	u, err := s.UserByID(uid)
+	if err != nil {
+		return nil, nil, err
+	}
+	sess.UserID = uid
+	return &sess, u, nil
+}
+
+func (s *Store) DeleteSession(tokenHash string) error {
+	_, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash=?`, tokenHash)
+	return err
+}
+
+func (s *Store) DeleteUserSessions(userID int64) error {
+	_, err := s.DB.Exec(`DELETE FROM sessions WHERE user_id=?`, userID)
+	return err
+}
+
+func (s *Store) CleanupSessions() error {
+	_, err := s.DB.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, nowRFC())
+	return err
+}
+
+// ---------- one-time tokens ----------
+
+func (s *Store) CreateToken(userID int64, kind, hash string, d time.Duration) error {
+	_, err := s.DB.Exec(`INSERT INTO tokens(token_hash,user_id,kind,expires_at,created_at)
+		VALUES(?,?,?,?,?)`, hash, userID, kind, futureRFC(d), nowRFC())
+	return err
+}
+
+// PeekToken validates a token without consuming it.
+func (s *Store) PeekToken(hash, kind string) (int64, error) {
+	var uid int64
+	err := s.DB.QueryRow(`SELECT user_id FROM tokens
+		WHERE token_hash=? AND kind=? AND used_at='' AND expires_at > ?`, hash, kind, nowRFC()).Scan(&uid)
+	return uid, err
+}
+
+// ConsumeToken atomically marks a token used and returns its user.
+func (s *Store) ConsumeToken(hash, kind string) (int64, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var uid int64
+	err = tx.QueryRow(`SELECT user_id FROM tokens
+		WHERE token_hash=? AND kind=? AND used_at='' AND expires_at > ?`, hash, kind, nowRFC()).Scan(&uid)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`UPDATE tokens SET used_at=? WHERE token_hash=? AND used_at=''`, nowRFC(), hash)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return 0, sql.ErrNoRows
+	}
+	return uid, tx.Commit()
+}
+
+func (s *Store) CleanupTokens() error {
+	_, err := s.DB.Exec(`DELETE FROM tokens WHERE expires_at <= ? OR used_at <> ''`, nowRFC())
+	return err
+}
+
+// ---------- API tokens ----------
+
+func (s *Store) CreateAPIToken(userID int64, name, hash string) error {
+	_, err := s.DB.Exec(`INSERT INTO api_tokens(token_hash,user_id,name,created_at) VALUES(?,?,?,?)`,
+		hash, userID, name, nowRFC())
+	return err
+}
+
+func (s *Store) UserByAPIToken(hash string) (*model.User, error) {
+	var uid int64
+	err := s.DB.QueryRow(`SELECT user_id FROM api_tokens WHERE token_hash=?`, hash).Scan(&uid)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = s.DB.Exec(`UPDATE api_tokens SET last_used_at=? WHERE token_hash=?`, nowRFC(), hash)
+	return s.UserByID(uid)
+}
+
+func (s *Store) ListAPITokens(userID int64) ([]map[string]string, error) {
+	rows, err := s.DB.Query(`SELECT name, created_at, last_used_at FROM api_tokens WHERE user_id=? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]string
+	for rows.Next() {
+		var name, created, used string
+		if err := rows.Scan(&name, &created, &used); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]string{"name": name, "created": created, "used": used})
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteAPIToken(userID int64, name string) error {
+	_, err := s.DB.Exec(`DELETE FROM api_tokens WHERE user_id=? AND name=?`, userID, name)
+	return err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

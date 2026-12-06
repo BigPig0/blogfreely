@@ -1,0 +1,495 @@
+// Package app wires the HTTP application together.
+package app
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"html/template"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"blogfreely/internal/config"
+	"blogfreely/internal/federation"
+	"blogfreely/internal/i18n"
+	"blogfreely/internal/mailer"
+	"blogfreely/internal/markdown"
+	"blogfreely/internal/security"
+	"blogfreely/internal/store"
+)
+
+const (
+	sessionCookie = "bf_session"
+	csrfCookie    = "bf_csrf"
+	langCookie    = "bf_lang"
+)
+
+// App is the HTTP application. It is safe for concurrent use.
+type App struct {
+	cfg     config.Config
+	store   *store.Store
+	md      *markdown.Renderer
+	i18n    *i18n.Bundle
+	mail    *mailer.Mailer
+	log     *slog.Logger
+	base    *url.URL
+	host    string
+	secret  []byte
+	limits  *security.RateLimiter
+	tmpl    map[string]*template.Template
+	ctx     context.Context
+	cancel  context.CancelFunc
+	sendMu  sync.Mutex
+	fetcher *federation.Fetcher
+	client  *http.Client
+}
+
+// New builds an App and starts its background workers.
+func New(cfg config.Config, st *store.Store, logger *slog.Logger) (*App, error) {
+	base, err := url.Parse(cfg.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("base_url: %w", err)
+	}
+	a := &App{
+		cfg:     cfg,
+		store:   st,
+		md:      markdown.New(),
+		i18n:    i18n.New(cfg.DefaultLanguage),
+		mail:    mailer.New(cfg.SMTP),
+		log:     logger,
+		base:    base,
+		host:    base.Host,
+		limits:  security.NewRateLimiter(),
+		fetcher: federation.NewFetcher("blogfreely/1.0 (+" + cfg.BaseURL + ")"),
+		client:  federation.NewSafeClient(),
+	}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
+	if err := a.loadSecret(); err != nil {
+		return nil, err
+	}
+	if err := a.seedSettings(); err != nil {
+		return nil, err
+	}
+	if err := a.parseTemplates(); err != nil {
+		return nil, err
+	}
+	go a.deliveryLoop()
+	go a.cleanupLoop()
+	return a, nil
+}
+
+// Close stops background workers.
+func (a *App) Close() {
+	if a.cancel != nil {
+		a.cancel()
+	}
+}
+
+// Handler returns the middleware-wrapped router.
+func (a *App) Handler() http.Handler {
+	mux := http.NewServeMux()
+	a.routes(mux)
+	var h http.Handler = mux
+	h = a.csrfMiddleware(h)
+	h = a.langMiddleware(h)
+	h = a.sessionMiddleware(h)
+	h = a.securityHeaders(h)
+	h = a.recoverer(h)
+	return h
+}
+
+func (a *App) routes(mux *http.ServeMux) {
+	// Assets and well-known endpoints.
+	mux.Handle("GET /static/", staticHandler())
+	mux.HandleFunc("GET /themes/{name}", a.themeCSS)
+	mux.HandleFunc("GET /favicon.ico", a.favicon)
+	mux.HandleFunc("GET /healthz", a.health)
+	mux.HandleFunc("GET /.well-known/webfinger", a.webfinger)
+	mux.HandleFunc("GET /.well-known/nodeinfo", a.nodeInfoDiscovery)
+	mux.HandleFunc("GET /nodeinfo/2.1", a.nodeInfo)
+	mux.HandleFunc("GET /robots.txt", a.robots)
+	mux.HandleFunc("GET /sitemap.xml", a.sitemap)
+	mux.HandleFunc("GET /feed.xml", a.siteFeed)
+	mux.HandleFunc("GET /rss.xml", a.siteFeed)
+
+	// Public pages.
+	mux.HandleFunc("GET /", a.home)
+	mux.HandleFunc("GET /archive", a.archive)
+	mux.HandleFunc("GET /tags/{slug}", a.tagPage)
+	mux.HandleFunc("GET /search", a.searchPage)
+	mux.HandleFunc("GET /search/", a.searchPage)
+
+	// Authentication.
+	mux.HandleFunc("GET /login", a.loginPage)
+	mux.HandleFunc("POST /login", a.loginPost)
+	mux.HandleFunc("GET /register", a.registerPage)
+	mux.HandleFunc("POST /register", a.registerPost)
+	mux.HandleFunc("POST /logout", a.logout)
+	mux.HandleFunc("GET /forgot", a.forgotPage)
+	mux.HandleFunc("POST /forgot", a.forgotPost)
+	mux.HandleFunc("GET /reset", a.resetPage)
+	mux.HandleFunc("POST /reset", a.resetPost)
+	mux.HandleFunc("GET /verify", a.verifyEmail)
+	mux.HandleFunc("GET /setup", a.setupPage)
+	mux.HandleFunc("POST /setup", a.setupPost)
+
+	// Newsletter.
+	mux.HandleFunc("GET /subscribe", a.subscribePage)
+	mux.HandleFunc("POST /subscribe", a.subscribePost)
+	mux.HandleFunc("GET /subscribe/confirm", a.subscribeConfirm)
+	mux.HandleFunc("GET /unsubscribe", a.unsubscribe)
+
+	// Admin.
+	mux.HandleFunc("GET /admin", a.adminDashboard)
+	mux.HandleFunc("GET /admin/posts", a.adminPosts)
+	mux.HandleFunc("GET /admin/posts/new", a.adminPostNew)
+	mux.HandleFunc("POST /admin/posts", a.adminPostCreate)
+	mux.HandleFunc("GET /admin/posts/{id}/edit", a.adminPostEdit)
+	mux.HandleFunc("POST /admin/posts/{id}", a.adminPostUpdate)
+	mux.HandleFunc("POST /admin/posts/{id}/delete", a.adminPostDelete)
+	mux.HandleFunc("POST /admin/preview", a.adminPreview)
+	mux.HandleFunc("GET /admin/comments", a.adminComments)
+	mux.HandleFunc("POST /admin/comments/{id}/status", a.adminCommentStatus)
+	mux.HandleFunc("POST /admin/comments/{id}/delete", a.adminCommentDelete)
+	mux.HandleFunc("POST /admin/comments/{id}/reply", a.adminCommentReply)
+	mux.HandleFunc("GET /admin/users", a.adminUsers)
+	mux.HandleFunc("POST /admin/users", a.adminUserCreate)
+	mux.HandleFunc("POST /admin/users/{id}", a.adminUserUpdate)
+	mux.HandleFunc("GET /admin/blogs", a.adminBlogs)
+	mux.HandleFunc("POST /admin/blogs", a.adminBlogCreate)
+	mux.HandleFunc("POST /admin/blogs/{id}", a.adminBlogUpdate)
+	mux.HandleFunc("GET /admin/media", a.adminMedia)
+	mux.HandleFunc("POST /admin/upload", a.adminUpload)
+	mux.HandleFunc("POST /admin/media/{id}/delete", a.adminMediaDelete)
+	mux.HandleFunc("GET /admin/subscribers", a.adminSubscribers)
+	mux.HandleFunc("GET /admin/subscribers.csv", a.adminSubscribersCSV)
+	mux.HandleFunc("POST /admin/subscribers/{id}/confirm", a.adminSubscriberConfirm)
+	mux.HandleFunc("POST /admin/subscribers/{id}/delete", a.adminSubscriberDelete)
+	mux.HandleFunc("GET /admin/newsletters", a.adminNewsletters)
+	mux.HandleFunc("GET /admin/newsletters/new", a.adminNewsletterNew)
+	mux.HandleFunc("POST /admin/newsletters", a.adminNewsletterCreate)
+	mux.HandleFunc("GET /admin/newsletters/{id}", a.adminNewsletterEdit)
+	mux.HandleFunc("POST /admin/newsletters/{id}", a.adminNewsletterUpdate)
+	mux.HandleFunc("POST /admin/newsletters/{id}/send", a.adminNewsletterSend)
+	mux.HandleFunc("POST /admin/newsletters/{id}/delete", a.adminNewsletterDelete)
+	mux.HandleFunc("GET /admin/settings", a.adminSettings)
+	mux.HandleFunc("POST /admin/settings", a.adminSettingsSave)
+	mux.HandleFunc("GET /admin/profile", a.adminProfile)
+	mux.HandleFunc("POST /admin/profile", a.adminProfileSave)
+	mux.HandleFunc("POST /admin/profile/password", a.adminPasswordChange)
+	mux.HandleFunc("POST /admin/profile/tokens", a.adminTokenCreate)
+	mux.HandleFunc("POST /admin/profile/tokens/delete", a.adminTokenDelete)
+
+	// JSON API.
+	mux.HandleFunc("GET /api/v1/me", a.apiMe)
+	mux.HandleFunc("GET /api/v1/posts", a.apiPosts)
+	mux.HandleFunc("POST /api/v1/posts", a.apiPostCreate)
+	mux.HandleFunc("GET /api/v1/posts/{id}", a.apiPost)
+	mux.HandleFunc("PATCH /api/v1/posts/{id}", a.apiPostUpdate)
+	mux.HandleFunc("DELETE /api/v1/posts/{id}", a.apiPostDelete)
+	mux.HandleFunc("GET /api/collections/{alias}", a.apiCollection)
+	mux.HandleFunc("GET /api/collections/{alias}/posts", a.apiCollectionPosts)
+	mux.HandleFunc("POST /api/collections/{alias}/posts", a.apiCollectionPostCreate)
+
+	// Media.
+	mux.HandleFunc("GET /media/{path...}", a.media)
+
+	// ActivityPub. The canonical actor path matches WriteFreely
+	// (/api/collections/{alias}) so existing followers and WebFinger links
+	// stay valid; /ap/{blog} remains a short alias.
+	mux.HandleFunc("GET /ap/{blog}", a.actor)
+	mux.HandleFunc("GET /ap/{blog}/outbox", a.outbox)
+	mux.HandleFunc("GET /ap/{blog}/followers", a.followersCollection)
+	mux.HandleFunc("GET /ap/{blog}/following", a.followingCollection)
+	mux.HandleFunc("POST /ap/{blog}/inbox", a.inbox)
+	mux.HandleFunc("GET /ap/{blog}/posts/{id}", a.apPost)
+	mux.HandleFunc("GET /ap/{blog}/activities/{id}", a.apActivity)
+
+	legacy := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("blog", r.PathValue("alias"))
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("GET /api/collections/{alias}/outbox", legacy(a.outbox))
+	mux.HandleFunc("GET /api/collections/{alias}/followers", legacy(a.followersCollection))
+	mux.HandleFunc("GET /api/collections/{alias}/following", legacy(a.followingCollection))
+	mux.HandleFunc("POST /api/collections/{alias}/inbox", legacy(a.inbox))
+	legacyPost := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("blog", r.PathValue("alias"))
+			r.SetPathValue("id", r.PathValue("post"))
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("GET /api/collections/{alias}/posts/{post}", legacyPost(a.apPost))
+
+	// Blogs. A single subtree handler keeps the wildcard routes from
+	// conflicting with literal prefixes such as /static/ and /admin/. It is
+	// registered last because it is the least specific pattern.
+	mux.HandleFunc("GET /{blog}/{rest...}", a.blogDispatch)
+
+	// Comment submissions use a literal prefix so the three-segment
+	// wildcard does not conflict with admin routes such as
+	// POST /admin/posts/{id}.
+	mux.HandleFunc("POST /comment/{blog}/{slug}", a.commentPost)
+}
+
+// ---------- settings and secret ----------
+
+func (a *App) loadSecret() error {
+	enc := a.store.Setting("secret_key", "")
+	if enc != "" {
+		b, err := base64.RawStdEncoding.DecodeString(enc)
+		if err == nil && len(b) >= 32 {
+			a.secret = b
+			return nil
+		}
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	a.secret = b
+	return a.store.SetSetting("secret_key", base64.RawStdEncoding.EncodeToString(b))
+}
+
+func (a *App) seedSettings() error {
+	defaults := map[string]string{
+		"site_name":            a.cfg.SiteName,
+		"site_description":     a.cfg.SiteDescription,
+		"default_language":     a.cfg.DefaultLanguage,
+		"default_theme":        "default",
+		"comments_enabled":     "1",
+		"comments_guest":       "0",
+		"comments_moderation":  "1",
+		"registration_open":    boolString(a.cfg.RegistrationOpen),
+		"newsletter_auto":      "0",
+		"newsletter_from_name": a.cfg.SiteName,
+	}
+	for k, v := range defaults {
+		if a.store.Setting(k, "") == "" {
+			if err := a.store.SetSetting(k, v); err != nil {
+				return err
+			}
+		}
+	}
+	_ = a.store.ResetNewsletterSending()
+	return nil
+}
+
+func (a *App) siteName() string {
+	return a.store.Setting("site_name", a.cfg.SiteName)
+}
+func (a *App) siteDescription() string {
+	return a.store.Setting("site_description", a.cfg.SiteDescription)
+}
+func (a *App) defaultLang() string {
+	return i18n.Normalize(a.store.Setting("default_language", a.cfg.DefaultLanguage))
+}
+func (a *App) defaultTheme() string {
+	return a.store.Setting("default_theme", "default")
+}
+func (a *App) abs(path string) string {
+	return a.cfg.BaseURL + path
+}
+
+func slugify(s string) string { return markdown.Slugify(s) }
+
+func boolString(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func (a *App) hmacToken(value string) string {
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write([]byte(value))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (a *App) signCSRF(value string) string {
+	return value + "." + a.hmacToken(value)
+}
+
+func (a *App) verifyCSRF(signed string) (string, bool) {
+	value, sig, ok := strings.Cut(signed, ".")
+	if !ok || value == "" || sig == "" {
+		return "", false
+	}
+	if !hmac.Equal([]byte(sig), []byte(a.hmacToken(value))) {
+		return "", false
+	}
+	return value, true
+}
+
+// ---------- background workers ----------
+
+func (a *App) cleanupLoop() {
+	t := time.NewTicker(6 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-t.C:
+			_ = a.store.CleanupSessions()
+			_ = a.store.CleanupTokens()
+		}
+	}
+}
+
+func (a *App) health(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.DB.PingContext(r.Context()); err != nil {
+		http.Error(w, "db unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprintln(w, "ok")
+}
+
+func (a *App) favicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#111827"/><path d="M18 46V18h13c7 0 11 3.6 11 9.2 0 3.7-1.9 6.4-5 7.6 4 1 6.4 4 6.4 8.1C43.4 49 38 52 30 52H18v-6zm7-16h6c2.8 0 4.4-1.3 4.4-3.6S33.8 23 31 23h-6v7zm0 15h7c3 0 4.8-1.5 4.8-4.1 0-2.5-1.8-4-4.8-4h-7v8z" fill="#fff"/></svg>`)
+}
+
+func (a *App) themeCSS(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSuffix(r.PathValue("name"), ".css")
+	if !validThemeName(name) {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := readTheme(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Write(b)
+}
+
+func validThemeName(s string) bool {
+	if s == "" || len(s) > 40 {
+		return false
+	}
+	for _, r := range s {
+		if !(r == '-' || r == '_' || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func readTheme(name string) ([]byte, error) {
+	return webFile("themes/" + name + ".css")
+}
+
+// ---------- helpers shared by handlers ----------
+
+func pageParam(r *http.Request) int {
+	var n int
+	_, _ = fmt.Sscanf(r.URL.Query().Get("page"), "%d", &n)
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+func sanitizeNext(next string) string {
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/admin"
+	}
+	return next
+}
+
+func (a *App) clientIP(r *http.Request) string {
+	if a.cfg.BehindProxy {
+		if ip := r.Header.Get("X-Real-IP"); ip != "" {
+			return strings.TrimSpace(ip)
+		}
+		if ip := strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]; strings.TrimSpace(ip) != "" {
+			return strings.TrimSpace(ip)
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func validEmail(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 3 || len(s) > 254 || !strings.Contains(s, "@") {
+		return false
+	}
+	at := strings.LastIndex(s, "@")
+	if at <= 0 || at == len(s)-1 || strings.Contains(s[at+1:], ".") == false {
+		return false
+	}
+	return !strings.ContainsAny(s, " \t\r\n<>")
+}
+
+func validUsername(s string) bool {
+	if len(s) < 2 || len(s) > 32 {
+		return false
+	}
+	for _, r := range s {
+		if !(r == '-' || r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// reservedAliases are first path segments owned by the application. A blog
+// alias may not use them, otherwise its pages would be shadowed by system
+// routes.
+var reservedAliases = map[string]bool{
+	"about": true, "account": true, "admin": true, "api": true, "ap": true,
+	"archive": true, "blogs": true, "comment": true, "contact": true,
+	"feed.xml": true, "forgot": true, "healthz": true, "login": true,
+	"logout": true, "media": true, "me": true, "newsletter": true,
+	"nodeinfo": true, "post": true, "posts": true, "privacy": true,
+	"register": true, "reset": true, "robots.txt": true, "search": true,
+	"settings": true, "setup": true, "sitemap.xml": true, "static": true,
+	"subscribe": true, "tag": true, "themes": true, "unsubscribe": true,
+	"users": true, "verify": true, "welcome": true,
+}
+
+func aliasAvailable(s string) bool {
+	return validUsername(s) && !reservedAliases[strings.ToLower(s)]
+}
+
+func trim(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return string(r)
+}
+
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if errors.Is(err, http.ErrNotMultipart) {
+			return true
+		}
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+var errNotFound = errors.New("not found")

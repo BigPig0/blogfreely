@@ -1,0 +1,151 @@
+{{define "head"}}<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+{{if .Description}}<meta name="description" content="{{.Description}}">{{end}}
+<link rel="canonical" href="{{.Canonical}}">
+<meta property="og:site_name" content="{{.SiteName}}">
+<meta property="og:title" content="{{.Title}}">
+<meta property="og:type" content="website">
+{{if .Description}}<meta property="og:description" content="{{.Description}}">{{end}}
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="{{.ThemeCSS}}">
+{{if .CustomCSS}}<style>{{.CustomCSS}}</style>{{end}}
+<link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
+<link rel="icon" href="/favicon.ico" type="image/svg+xml">
+</head>
+<body>
+<a class="skip" href="#main">{{t "common.content"}}</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/"><span class="brand-mark">B</span><span>{{.SiteName}}</span></a>
+    <input type="checkbox" id="nav-toggle" class="nav-toggle">
+    <label for="nav-toggle" class="nav-burger" aria-label="Menu"><span></span><span></span><span></span></label>
+    <nav class="nav">
+      <a href="/">{{t "nav.home"}}</a>
+      <a href="/archive">{{t "nav.archive"}}</a>
+      <a href="/search">{{t "nav.search"}}</a>
+      {{if .User}}
+        <a class="btn btn-sm" href="/admin/posts/new">{{t "nav.write"}}</a>
+        <a href="/admin">{{t "nav.admin"}}</a>
+        <a href="/admin/profile">{{.User.Name}}</a>
+        <form method="post" action="/logout" class="inline-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button type="submit" class="linklike">{{t "nav.logout"}}</button>
+        </form>
+      {{else}}
+        <a href="/login">{{t "nav.login"}}</a>
+        <a class="btn btn-sm" href="/register">{{t "nav.register"}}</a>
+      {{end}}
+      <span class="lang-switch"><a href="?lang=zh-CN" title="中文">中</a><a href="?lang=en" title="English">EN</a></span>
+    </nav>
+  </div>
+</header>
+{{end}}
+
+{{define "flash"}}{{if .Flash}}<div class="flash flash-{{.FlashKind}}">{{.Flash}}</div>{{end}}{{end}}
+
+{{define "footer"}}
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div>
+      <strong>{{.SiteName}}</strong>
+      <p class="muted">{{.SiteDescription}}</p>
+    </div>
+    <div class="footer-links">
+      <a href="/feed.xml">{{t "nav.feed"}}</a>
+      <a href="/archive">{{t "nav.archive"}}</a>
+      <a href="/subscribe">{{t "newsletter.subscribe"}}</a>
+      <a href="/.well-known/nodeinfo">NodeInfo</a>
+    </div>
+  </div>
+  <div class="wrap footer-meta">
+    <span>© {{.Year}} {{.SiteName}}</span>
+    <span>Powered by Blogfreely</span>
+  </div>
+</footer>
+<script src="/static/app.js" defer></script>
+</body>
+</html>
+{{end}}
+
+{{define "pagination"}}{{if .Pagination}}{{if gt .Pagination.Pages 1}}
+<nav class="pagination" aria-label="pagination">
+  {{if .Pagination.HasPrev}}<a class="btn btn-sm" href="{{.Pagination.PrevURL}}">← {{t "common.prev"}}</a>{{end}}
+  <span class="page-info">{{.Pagination.Page}} / {{.Pagination.Pages}}</span>
+  {{if .Pagination.HasNext}}<a class="btn btn-sm" href="{{.Pagination.NextURL}}">{{t "common.next"}} →</a>{{end}}
+</nav>
+{{end}}{{end}}{{end}}
+
+{{define "adminbar"}}
+<div class="admin-shell">
+<aside class="admin-side">
+  <div class="admin-side-title">{{t "nav.admin"}}</div>
+  <a href="/admin" class="{{if eq .Path "/admin"}}active{{end}}">{{t "admin.dashboard"}}</a>
+  <a href="/admin/posts" class="{{if hasPrefix .Path "/admin/posts"}}active{{end}}">{{t "admin.posts"}}</a>
+  <a href="/admin/comments" class="{{if hasPrefix .Path "/admin/comments"}}active{{end}}">{{t "admin.comments"}}</a>
+  <a href="/admin/blogs" class="{{if hasPrefix .Path "/admin/blogs"}}active{{end}}">{{t "admin.blogs"}}</a>
+  <a href="/admin/media" class="{{if hasPrefix .Path "/admin/media"}}active{{end}}">{{t "admin.media"}}</a>
+  <a href="/admin/subscribers" class="{{if hasPrefix .Path "/admin/subscribers"}}active{{end}}">{{t "admin.subscribers"}}</a>
+  <a href="/admin/newsletters" class="{{if hasPrefix .Path "/admin/newsletters"}}active{{end}}">{{t "admin.newsletters"}}</a>
+  {{if .IsAdmin}}
+  <a href="/admin/users" class="{{if hasPrefix .Path "/admin/users"}}active{{end}}">{{t "admin.users"}}</a>
+  <a href="/admin/settings" class="{{if hasPrefix .Path "/admin/settings"}}active{{end}}">{{t "admin.settings"}}</a>
+  {{end}}
+  <a href="/admin/profile" class="{{if hasPrefix .Path "/admin/profile"}}active{{end}}">{{t "admin.profile"}}</a>
+  <a href="/">{{t "admin.view_site"}}</a>
+</aside>
+<main id="main" class="admin-main">
+{{end}}
+
+{{define "adminbarend"}}
+</main>
+</div>
+{{end}}
+
+{{define "postcard"}}
+<article class="post-card">
+  <div class="post-card-body">
+    <div class="post-card-meta">
+      {{if .BlogTitle}}<a class="badge" href="/{{.BlogAlias}}/">{{.BlogTitle}}</a>{{end}}
+      <time datetime="{{rfc3339 .PublishedAt}}">{{date .PublishedAt}}</time>
+      <span>{{readingTime .ContentText}} {{t "post.reading_time"}}</span>
+      {{if .Pinned}}<span class="badge badge-pin">{{t "common.pinned"}}</span>{{end}}
+    </div>
+    <h2 class="post-card-title"><a href="/{{.BlogAlias}}/{{.Slug}}">{{.Title}}</a></h2>
+    <p class="post-card-summary">{{if .Summary}}{{.Summary}}{{else}}{{excerpt .ContentText 150}}{{end}}</p>
+    <div class="post-card-foot">
+      <div class="tag-list">
+        {{range .Tags}}<a href="/{{$.BlogAlias}}/tag/{{.}}" class="tag">{{.}}</a>{{end}}
+      </div>
+      <a class="read-more" href="/{{.BlogAlias}}/{{.Slug}}">{{t "common.read_more"}} →</a>
+    </div>
+  </div>
+</article>
+{{end}}
+
+{{define "postlist"}}
+<div class="post-list">
+{{range .Posts}}{{template "postcard" .}}{{end}}
+</div>
+{{if not .Posts}}<p class="empty">{{t "home.empty"}}</p>{{end}}
+{{end}}
+
+{{define "comment"}}
+<article id="comment-{{.ID}}" class="comment depth-{{.Depth}}">
+  <div class="comment-head">
+    <span class="avatar {{avatarClass .AuthorName}}">{{initial .AuthorName}}</span>
+    <div>
+      <strong>{{if .AuthorURL}}<a href="{{.AuthorURL}}" rel="nofollow ugc noopener">{{.AuthorName}}</a>{{else}}{{.AuthorName}}{{end}}</strong>
+      <time datetime="{{rfc3339 .CreatedAt}}">{{datetime .CreatedAt}}</time>
+    </div>
+  </div>
+  <div class="comment-body">{{safeHTML .Content}}</div>
+  <div class="comment-actions">
+    <a href="?reply={{.ID}}#comment-form">{{t "post.reply"}}</a>
+  </div>
+  {{range .Children}}{{template "comment" .}}{{end}}
+</article>
+{{end}}

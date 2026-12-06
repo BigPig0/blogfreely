@@ -1,0 +1,17 @@
+{{define "forgot"}}{{template "head" .}}
+<main id="main" class="wrap auth-wrap">
+  <div class="auth-card">
+    <h1>{{t "auth.forgot_title"}}</h1>
+    <p class="muted">{{t "auth.forgot_hint"}}</p>
+    {{template "flash" .}}
+    <form method="post" action="/forgot" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>{{t "common.email"}}
+        <input type="email" name="email" autocomplete="email" required autofocus>
+      </label>
+      <button class="btn btn-block" type="submit">{{t "common.send"}}</button>
+    </form>
+    <div class="auth-links"><a href="/login">← {{t "auth.login"}}</a></div>
+  </div>
+</main>
+{{template "footer" .}}{{end}}

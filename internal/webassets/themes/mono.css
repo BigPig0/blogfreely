@@ -1,0 +1,26 @@
+/* Mono theme: technical black-and-white with a single green accent. */
+:root {
+  --bg: #fcfcfc;
+  --bg-soft: #f1f2f3;
+  --bg-elev: #ffffff;
+  --fg: #111111;
+  --fg-muted: #666666;
+  --border: #e2e3e5;
+  --border-strong: #b9bbbf;
+  --accent: #0f7a4d;
+  --accent-fg: #ffffff;
+  --accent-soft: #e2f3ea;
+  --danger: #b3261e;
+  --ok: #0f7a4d;
+  --mark: #d9f2e4;
+  --radius: 2px;
+  --radius-sm: 2px;
+  --shadow: none;
+  --font: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: var(--font);
+}
+.brand { text-transform: uppercase; letter-spacing: .08em; }
+.brand-mark { background: #0f7a4d; border-radius: 2px; }
+.post-card { border-left: 3px solid var(--fg); }
+.btn { border-radius: 2px; }
+h1, h2, h3, h4 { font-weight: 600; }

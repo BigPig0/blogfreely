@@ -1,0 +1,47 @@
+{{define "admin_subscribers"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head">
+  <div>
+    <h1>{{t "admin.subscribers"}}</h1>
+    <p class="muted">{{index .Stats "confirmed"}} {{t "common.approved"}}</p>
+  </div>
+  <a class="btn btn-ghost" href="/admin/subscribers.csv">{{t "admin.export_csv"}}</a>
+</div>
+{{template "flash" .}}
+<div class="filter-bar">
+  <a class="chip {{if eq .Query ""}}active{{end}}" href="/admin/subscribers">{{t "common.all"}}</a>
+  <a class="chip {{if eq .Query "confirmed"}}active{{end}}" href="/admin/subscribers?status=confirmed">{{t "common.approved"}}</a>
+  <a class="chip {{if eq .Query "pending"}}active{{end}}" href="/admin/subscribers?status=pending">{{t "common.pending"}}</a>
+  <a class="chip {{if eq .Query "unsubscribed"}}active{{end}}" href="/admin/subscribers?status=unsubscribed">{{t "newsletter.unsubscribe"}}</a>
+</div>
+<section class="panel">
+  <table class="table">
+    <thead><tr><th>{{t "common.email"}}</th><th>{{t "common.name"}}</th><th>{{t "common.status"}}</th><th>{{t "common.date"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .Subscribers}}
+      <tr>
+        <td>{{.Email}}</td>
+        <td>{{.Name}}</td>
+        <td><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span></td>
+        <td>{{date .CreatedAt}}</td>
+        <td class="row-actions">
+          {{if eq .Status "pending"}}
+          <form method="post" action="/admin/subscribers/{{.ID}}/confirm" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="btn btn-sm" type="submit">{{t "admin.confirm_subscriber"}}</button>
+          </form>
+          {{end}}
+          <form method="post" action="/admin/subscribers/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    {{if not .Subscribers}}<tr><td colspan="5" class="muted">{{t "common.none"}}</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+{{template "pagination" .}}
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

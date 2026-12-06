@@ -1,0 +1,68 @@
+{{define "admin_editor"}}{{template "head" .}}
+{{template "adminbar" .}}
+{{if eq .Message "new"}}
+<form method="post" action="/admin/posts" class="editor-form" id="post-form">
+{{else}}
+<form method="post" action="/admin/posts/{{.Post.ID}}" class="editor-form" id="post-form">
+{{end}}
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="admin-head">
+  <h1>{{if eq .Message "new"}}{{t "admin.new_post"}}{{else}}{{t "admin.edit_post"}}{{end}}</h1>
+  <div class="form-row">
+    <button class="btn btn-ghost" type="button" id="preview-btn">{{t "admin.preview"}}</button>
+    <button class="btn" type="submit">{{t "common.save"}}</button>
+  </div>
+</div>
+{{template "flash" .}}
+{{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+<div class="editor-grid">
+  <div class="editor-main">
+    <input class="title-input" type="text" name="title" placeholder="{{t "common.title"}}" value="{{index .Form "title"}}" required maxlength="200">
+    <div class="editor-meta-row">
+      <label>{{t "common.slug"}}<input type="text" name="slug" value="{{index .Form "slug"}}" placeholder="auto" maxlength="200"></label>
+      <label>{{t "common.status"}}
+        <select name="status">
+          <option value="draft" {{if eq (index .Form "status") "draft"}}selected{{end}}>{{t "common.draft"}}</option>
+          <option value="published" {{if eq (index .Form "status") "published"}}selected{{end}}>{{t "common.published"}}</option>
+        </select>
+      </label>
+      <label>{{t "admin.select_blog"}}
+        <select name="blog_id">
+          {{$sel := index .Form "blog_id"}}
+          {{range .Blogs}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) $sel}}selected{{end}}>{{.Title}}</option>{{end}}
+        </select>
+      </label>
+    </div>
+    <label class="full">{{t "common.summary"}} <span class="muted">({{t "common.optional"}})</span>
+      <input type="text" name="summary" value="{{index .Form "summary"}}" maxlength="400">
+    </label>
+    <div class="editor-tabs">
+      <span class="tab-label">{{t "common.content"}} · Markdown</span>
+      <span class="muted small">Ctrl/⌘ + S</span>
+    </div>
+    <textarea class="code-area" name="content_md" rows="22" placeholder="# {{t "common.title"}}">{{index .Form "content_md"}}</textarea>
+    <div id="preview-pane" class="article-body preview-pane" hidden></div>
+  </div>
+  <aside class="editor-side">
+    <section class="panel">
+      <h3>{{t "common.tags"}}</h3>
+      <input type="text" name="tags" value="{{index .Form "tags"}}" placeholder="go, 生活, fediverse">
+      <p class="muted small">{{t "common.tags"}} · comma separated</p>
+      <label class="checkline"><input type="checkbox" name="pinned" value="1" {{if eq (index .Form "pinned") "1"}}checked{{end}}> {{t "common.pinned"}}</label>
+    </section>
+    {{if .Blog}}
+    <section class="panel">
+      <h3>{{t "blog.about"}}</h3>
+      <p class="muted small">/{{.Blog.Alias}}/</p>
+      {{if .Post}}<a class="small" href="/{{.Blog.Alias}}/{{.Post.Slug}}" target="_blank" rel="noopener">{{t "admin.view_site"}} ↗</a>{{end}}
+    </section>
+    {{end}}
+    <section class="panel">
+      <h3>{{t "common.status"}}</h3>
+      <p class="muted small">{{t "common.draft"}} / {{t "common.published"}}</p>
+    </section>
+  </aside>
+</div>
+</form>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

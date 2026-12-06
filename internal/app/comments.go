@@ -1,0 +1,267 @@
+package app
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"blogfreely/internal/model"
+)
+
+func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
+	alias := r.PathValue("blog")
+	slug := r.PathValue("slug")
+	post, err := a.store.PostBySlug(alias, slug)
+	if err != nil || post.Status != "published" {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	back := "/" + alias + "/" + slug
+	if !a.store.BoolSetting("comments_enabled", true) {
+		http.Redirect(w, r, back+"?err=post.comment_closed", http.StatusSeeOther)
+		return
+	}
+	ip := a.clientIP(r)
+	if !a.limits.Allow("comment:"+ip, 5, 10*time.Minute) {
+		http.Redirect(w, r, back+"?err=error.rate_limited", http.StatusSeeOther)
+		return
+	}
+	// Honeypot: bots fill hidden fields. Pretend success without storing.
+	if r.FormValue("website") != "" {
+		http.Redirect(w, r, back+"?ok=post.comment_posted", http.StatusSeeOther)
+		return
+	}
+	user := currentUser(r)
+	if user == nil && !a.store.BoolSetting("comments_guest", false) {
+		http.Redirect(w, r, "/login?next="+urlQuery(back), http.StatusSeeOther)
+		return
+	}
+	content := strings.TrimSpace(r.FormValue("content"))
+	if content == "" {
+		http.Redirect(w, r, back+"?err=error.required", http.StatusSeeOther)
+		return
+	}
+	if utf8.RuneCountInString(content) > 8000 {
+		content = string([]rune(content)[:8000])
+	}
+	name, email, website := "", "", ""
+	if user != nil {
+		name = user.Name()
+		email = user.Email
+	} else {
+		name = strings.TrimSpace(r.FormValue("author_name"))
+		email = strings.ToLower(strings.TrimSpace(r.FormValue("author_email")))
+		website = strings.TrimSpace(r.FormValue("author_url"))
+		if name == "" || !validEmail(email) {
+			http.Redirect(w, r, back+"?err=error.required", http.StatusSeeOther)
+			return
+		}
+	}
+	if name == "" {
+		name = "Anonymous"
+	}
+	var parentID int64
+	if v := r.FormValue("parent_id"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 && a.store.ParentBelongsToPost(n, post.ID) {
+			parentID = n
+		}
+	}
+	htmlBody := a.md.RenderComment(content)
+	status := "approved"
+	if a.store.BoolSetting("comments_moderation", true) {
+		status = "pending"
+	}
+	if user != nil && (user.IsAdmin() || user.ID == post.AuthorID) {
+		status = "approved"
+	}
+	c := &model.Comment{
+		PostID:      post.ID,
+		ParentID:    parentID,
+		AuthorName:  trim(name, 80),
+		AuthorEmail: trim(email, 200),
+		AuthorURL:   trim(website, 300),
+		Content:     htmlBody,
+		Status:      status,
+		IP:          ip,
+		UserAgent:   trim(r.UserAgent(), 300),
+	}
+	if user != nil {
+		c.UserID = user.ID
+	}
+	id, err := a.store.CreateComment(c)
+	if err != nil {
+		a.log.Error("create comment", "err", err)
+		http.Redirect(w, r, back+"?err=error.server", http.StatusSeeOther)
+		return
+	}
+	c.ID = id
+	if status == "approved" {
+		a.notifyComment(post, c)
+	}
+	okKey := "post.comment_posted"
+	if status == "pending" {
+		okKey = "post.comment_pending"
+	}
+	http.Redirect(w, r, fmt.Sprintf("/%s/%s?ok=%s#comment-%d", alias, slug, okKey, id), http.StatusSeeOther)
+}
+
+func (a *App) notifyComment(post *model.Post, c *model.Comment) {
+	if !a.mail.Enabled() {
+		return
+	}
+	author, err := a.store.UserByID(post.AuthorID)
+	if err != nil || author.Email == "" {
+		return
+	}
+	if c.AuthorEmail != "" && strings.EqualFold(author.Email, c.AuthorEmail) {
+		return
+	}
+	link := a.abs("/" + post.BlogAlias + "/" + post.Slug + "#comment-" + strconv.FormatInt(c.ID, 10))
+	subject := "New comment on " + post.Title
+	body := fmt.Sprintf("<p><strong>%s</strong> commented on <a href=%q>%s</a>:</p><blockquote>%s</blockquote>",
+		templateEscape(c.AuthorName), link, templateEscape(post.Title), c.Content)
+	text := c.AuthorName + " commented on " + post.Title + "\n" + link
+	go func() {
+		if err := a.mail.Send(author.Email, subject, body, text, nil); err != nil {
+			a.log.Warn("comment notification", "err", err)
+		}
+	}()
+}
+
+func templateEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
+}
+
+// canModerate checks whether user may edit/delete a comment.
+func (a *App) canModerate(user *model.User, c *model.Comment) bool {
+	if user == nil || c == nil {
+		return false
+	}
+	if user.IsAdmin() {
+		return true
+	}
+	post, err := a.store.PostByID(c.PostID)
+	return err == nil && post.AuthorID == user.ID
+}
+
+func (a *App) adminComments(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	status := r.URL.Query().Get("status")
+	if status != "pending" && status != "approved" && status != "spam" {
+		status = ""
+	}
+	page := pageParam(r)
+	const per = 30
+	var (
+		comments []*model.Comment
+		err      error
+	)
+	if u.IsAdmin() {
+		comments, err = a.store.ListComments(status, (page-1)*per, per)
+	} else {
+		// Authors see comments on their own posts. Filter in memory for
+		// simplicity; comment volumes per author are small.
+		all, e := a.store.ListComments(status, 0, 500)
+		err = e
+		for _, c := range all {
+			post, e2 := a.store.PostByID(c.PostID)
+			if e2 == nil && post.AuthorID == u.ID {
+				comments = append(comments, c)
+			}
+		}
+	}
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	total := len(comments)
+	if u.IsAdmin() {
+		total, _ = a.store.CountComments(status)
+	}
+	pending, _ := a.store.CountComments("pending")
+	a.render(w, r, 200, "admin_comments", &Page{
+		Title:      a.i18n.T(currentLang(r), "admin.comments"),
+		Comments:   comments,
+		Pagination: paginate(r, total, per, page),
+		Query:      status,
+		Stats:      map[string]int{"pending": pending},
+	})
+}
+
+func (a *App) adminCommentStatus(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	c, err := a.store.CommentByID(id)
+	if err != nil || !a.canModerate(u, c) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	status := r.FormValue("status")
+	if status != "pending" && status != "approved" && status != "spam" {
+		http.Redirect(w, r, "/admin/comments?err=error.bad_request", http.StatusSeeOther)
+		return
+	}
+	_ = a.store.SetCommentStatus(id, status)
+	http.Redirect(w, r, "/admin/comments?ok=admin.saved", http.StatusSeeOther)
+}
+
+func (a *App) adminCommentDelete(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	c, err := a.store.CommentByID(id)
+	if err != nil || !a.canModerate(u, c) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	_ = a.store.DeleteComment(id)
+	http.Redirect(w, r, "/admin/comments?ok=admin.deleted", http.StatusSeeOther)
+}
+
+func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	parent, err := a.store.CommentByID(id)
+	if err != nil || !a.canModerate(u, parent) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	content := strings.TrimSpace(r.FormValue("content"))
+	if content == "" {
+		http.Redirect(w, r, "/admin/comments?err=error.required", http.StatusSeeOther)
+		return
+	}
+	c := &model.Comment{
+		PostID:      parent.PostID,
+		ParentID:    parent.ID,
+		UserID:      u.ID,
+		AuthorName:  u.Name(),
+		AuthorEmail: u.Email,
+		Content:     a.md.RenderComment(content),
+		Status:      "approved",
+	}
+	if _, err := a.store.CreateComment(c); err != nil {
+		http.Redirect(w, r, "/admin/comments?err=error.server", http.StatusSeeOther)
+		return
+	}
+	post, _ := a.store.PostByID(parent.PostID)
+	if post != nil {
+		a.notifyComment(post, c)
+	}
+	http.Redirect(w, r, "/admin/comments?ok=admin.saved", http.StatusSeeOther)
+}

@@ -1,0 +1,39 @@
+{{define "admin_newsletter_edit"}}{{template "head" .}}
+{{template "adminbar" .}}
+{{if .Newsletter.ID}}
+<form method="post" action="/admin/newsletters/{{.Newsletter.ID}}" class="editor-form">
+{{else}}
+<form method="post" action="/admin/newsletters" class="editor-form">
+{{end}}
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="admin-head">
+  <div>
+    <h1>{{if .Newsletter.ID}}{{.Newsletter.Subject}}{{else}}{{t "admin.new_newsletter"}}{{end}}</h1>
+    {{if .Newsletter.ID}}<p class="muted">{{.Newsletter.Status}}</p>{{end}}
+  </div>
+  <div class="form-row">
+    <a class="btn btn-ghost" href="/admin/newsletters">{{t "common.back"}}</a>
+    <button class="btn" type="submit">{{t "common.save"}}</button>
+  </div>
+</div>
+{{template "flash" .}}
+<div class="stack">
+  <label>{{t "common.title"}}<input type="text" name="subject" value="{{.Newsletter.Subject}}" required maxlength="200"></label>
+  <label>{{t "common.content"}} · Markdown<textarea class="code-area" name="body_md" rows="18">{{.Newsletter.BodyMD}}</textarea></label>
+</div>
+</form>
+{{if .Newsletter.ID}}
+<div class="panel">
+  <h3>{{t "admin.send_newsletter"}}</h3>
+  {{if eq .Newsletter.Status "draft"}}
+  <form method="post" action="/admin/newsletters/{{.Newsletter.ID}}/send" onsubmit="return confirm('{{t "admin.send_newsletter"}}?')">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="btn" type="submit">{{t "common.send"}}</button>
+  </form>
+  {{else}}
+  <p class="muted">{{.Newsletter.Status}} · {{.Newsletter.Recipients}} ok / {{.Newsletter.Failures}} failed</p>
+  {{end}}
+</div>
+{{end}}
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

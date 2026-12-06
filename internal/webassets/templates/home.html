@@ -1,0 +1,43 @@
+{{define "home"}}{{template "head" .}}
+<main id="main" class="wrap">
+  <section class="hero">
+    <div>
+      <p class="eyebrow">{{t "home.welcome"}} {{.SiteName}}</p>
+      <h1 class="hero-title">{{.SiteDescription}}</h1>
+      <p class="hero-sub">{{t "site.tagline"}}</p>
+      <form class="search-form" method="get" action="/search" role="search">
+        <input type="search" name="q" placeholder="{{t "search.placeholder"}}" aria-label="{{t "search.title"}}">
+        <button class="btn" type="submit">{{t "search.button"}}</button>
+      </form>
+    </div>
+    <div class="hero-stats">
+      <div class="stat"><span class="stat-num">{{index .Stats "posts"}}</span><span class="stat-label">{{t "admin.posts_total"}}</span></div>
+      <div class="stat"><span class="stat-num">{{index .Stats "comments"}}</span><span class="stat-label">{{t "admin.comments_total"}}</span></div>
+      <div class="stat"><span class="stat-num">{{index .Stats "users"}}</span><span class="stat-label">{{t "admin.users_total"}}</span></div>
+      <div class="stat"><span class="stat-num">{{index .Stats "subscribers"}}</span><span class="stat-label">{{t "admin.subscribers_total"}}</span></div>
+    </div>
+  </section>
+  {{template "flash" .}}
+  <div class="home-grid">
+    <section>
+      <div class="section-head"><h2>{{t "home.latest"}}</h2><a href="/archive">{{t "home.all_posts"}} →</a></div>
+      {{template "postlist" .}}
+    </section>
+    <aside class="home-side">
+      <section class="panel">
+        <h3>{{t "home.tags"}}</h3>
+        <div class="tag-cloud">
+          {{range .Tags}}<a class="tag" href="/tags/{{.slug}}">{{.name}} <sup>{{.count}}</sup></a>{{end}}
+        </div>
+        {{if not .Tags}}<p class="muted">{{t "common.none"}}</p>{{end}}
+      </section>
+      <section class="panel">
+        <h3>{{t "newsletter.title"}}</h3>
+        <p class="muted">{{t "newsletter.subscribe_hint"}}</p>
+        <a class="btn btn-block" href="/subscribe">{{t "newsletter.subscribe"}}</a>
+      </section>
+    </aside>
+  </div>
+  {{template "pagination" .}}
+</main>
+{{template "footer" .}}{{end}}

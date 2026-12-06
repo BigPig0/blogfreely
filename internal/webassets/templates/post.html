@@ -1,0 +1,67 @@
+{{define "post"}}{{template "head" .}}
+<main id="main" class="wrap">
+  <article class="article">
+    <header class="article-head">
+      <div class="post-card-meta">
+        <a class="badge" href="/{{.Blog.Alias}}/">{{.Blog.Title}}</a>
+        <time datetime="{{rfc3339 .Post.PublishedAt}}">{{t "post.published_on"}} {{date .Post.PublishedAt}}</time>
+        <span>{{readingTime .Post.ContentText}} {{t "post.reading_time"}}</span>
+        {{if .Post.Pinned}}<span class="badge badge-pin">{{t "common.pinned"}}</span>{{end}}
+      </div>
+      <h1>{{.Post.Title}}</h1>
+      {{if .Post.Summary}}<p class="article-summary">{{.Post.Summary}}</p>{{end}}
+      {{if .Post.UpdatedAt}}{{if ne .Post.UpdatedAt .Post.PublishedAt}}<p class="muted">{{t "post.updated_on"}} {{date .Post.UpdatedAt}}</p>{{end}}{{end}}
+    </header>
+    {{template "flash" .}}
+    <div class="article-body">{{safeHTML .Post.ContentHTML}}</div>
+    {{if .Post.Tags}}
+    <div class="tag-list article-tags">
+      {{range .Post.Tags}}<a class="tag" href="/{{$.Blog.Alias}}/tag/{{.}}">{{.}}</a>{{end}}
+    </div>
+    {{end}}
+    <div class="article-foot">
+      {{if .IsOwner}}<a class="btn btn-sm" href="/admin/posts/{{.Post.ID}}/edit">{{t "common.edit"}}</a>{{end}}
+      <a class="btn btn-sm btn-ghost" href="/{{.Blog.Alias}}/">← {{.Blog.Title}}</a>
+    </div>
+  </article>
+
+  <section id="comments" class="comments">
+    <h2>{{t "post.comments"}} <span class="muted">({{len .Comments}})</span></h2>
+    {{if .CommentTree}}
+      <div class="comment-tree">{{range .CommentTree}}{{template "comment" .}}{{end}}</div>
+    {{else}}
+      <p class="muted">{{t "post.no_comments"}}</p>
+    {{end}}
+
+    {{if .CommentsOn}}
+      {{if or .User .GuestComments}}
+      <form id="comment-form" class="comment-form" method="post" action="/comment/{{.Blog.Alias}}/{{.Post.Slug}}">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="parent_id" value="{{.ParentID}}">
+        <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <h3>{{if .ParentID}}{{t "post.replying_to"}}{{else}}{{t "post.comment_form"}}{{end}}</h3>
+        {{if not .User}}
+        <div class="form-grid">
+          <label>{{t "common.name"}}<input type="text" name="author_name" required maxlength="80"></label>
+          <label>{{t "common.email"}}<input type="email" name="author_email" required maxlength="200"></label>
+          <label>{{t "common.optional"}} URL<input type="url" name="author_url" maxlength="300"></label>
+        </div>
+        {{end}}
+        <textarea name="content" rows="5" required placeholder="{{t "post.comment_placeholder"}}"></textarea>
+        <div class="form-row">
+          <button class="btn" type="submit">{{t "post.comment_submit"}}</button>
+          {{if .ParentID}}<a class="btn btn-ghost" href="#comments">{{t "post.cancel_reply"}}</a>{{end}}
+        </div>
+      </form>
+      {{else}}
+        <div class="panel comment-login">
+          <p>{{t "newsletter.subscribe_hint"}}</p>
+          <a class="btn" href="/login?next={{urlquery (printf "/%s/%s" .Blog.Alias .Post.Slug)}}">{{t "post.login_to_comment"}}</a>
+        </div>
+      {{end}}
+    {{else}}
+      <p class="muted">{{t "post.comment_closed"}}</p>
+    {{end}}
+  </section>
+</main>
+{{template "footer" .}}{{end}}

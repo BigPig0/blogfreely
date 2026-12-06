@@ -1,0 +1,58 @@
+{{define "admin_blogs"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head"><h1>{{t "admin.blogs"}}</h1></div>
+{{template "flash" .}}
+<section class="panel">
+  <h2>{{t "common.create"}}</h2>
+  <form method="post" action="/admin/blogs" class="form-grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>{{t "common.slug"}}<input type="text" name="alias" pattern="[A-Za-z0-9_-]{2,32}" required></label>
+    <label>{{t "common.title"}}<input type="text" name="title" required maxlength="120"></label>
+    <label>{{t "common.summary"}}<input type="text" name="description" maxlength="300"></label>
+    {{if .IsAdmin}}
+    <label>{{t "admin.author"}}
+      <select name="owner_id">
+        {{range .Users}}<option value="{{.ID}}" {{if eq .ID $.User.ID}}selected{{end}}>{{.Username}}</option>{{end}}
+      </select>
+    </label>
+    {{end}}
+    <div class="form-row align-end"><button class="btn" type="submit">{{t "common.create"}}</button></div>
+  </form>
+</section>
+<div class="blog-admin-list">
+{{range .Blogs}}
+  <section class="panel">
+    <form method="post" action="/admin/blogs/{{.ID}}" class="stack">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <div class="section-head">
+        <h2>/{{.Alias}}/</h2>
+        <a class="small" href="/{{.Alias}}/" target="_blank" rel="noopener">{{t "admin.view_site"}} ↗</a>
+      </div>
+      <div class="form-grid">
+        <label>{{t "common.title"}}<input type="text" name="title" value="{{.Title}}" required maxlength="120"></label>
+        <label>{{t "common.summary"}}<input type="text" name="description" value="{{.Description}}" maxlength="300"></label>
+        <label>{{t "admin.default_theme"}}
+          <select name="theme">
+            <option value="default" {{if eq .Theme "default"}}selected{{end}}>Default</option>
+            <option value="paper" {{if eq .Theme "paper"}}selected{{end}}>Paper</option>
+            <option value="dark" {{if eq .Theme "dark"}}selected{{end}}>Dark</option>
+            <option value="mono" {{if eq .Theme "mono"}}selected{{end}}>Mono</option>
+          </select>
+        </label>
+        <label>{{t "common.language"}}
+          <select name="language">
+            <option value="zh-CN" {{if eq .Language "zh-CN"}}selected{{end}}>简体中文</option>
+            <option value="en" {{if eq .Language "en"}}selected{{end}}>English</option>
+          </select>
+        </label>
+      </div>
+      <label class="checkline"><input type="checkbox" name="ap_enabled" value="1" {{if .APEnabled}}checked{{end}}> {{t "blog.follow"}} (ActivityPub)</label>
+      <label>{{t "admin.custom_css"}}<textarea name="custom_css" rows="4">{{.CustomCSS}}</textarea></label>
+      <div class="form-row"><button class="btn" type="submit">{{t "common.save"}}</button></div>
+    </form>
+  </section>
+{{end}}
+{{if not .Blogs}}<p class="empty">{{t "common.none"}}</p>{{end}}
+</div>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

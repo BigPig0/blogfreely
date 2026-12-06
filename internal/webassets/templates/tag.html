@@ -1,0 +1,15 @@
+{{define "tag"}}{{template "head" .}}
+<main id="main" class="wrap">
+  <div class="section-head page-head">
+    <div>
+      <p class="eyebrow">{{t "nav.tags"}}</p>
+      <h1>#{{.Query}}</h1>
+      {{if .Blog}}<p class="muted">{{.Blog.Title}}</p>{{end}}
+    </div>
+    {{if .Blog}}<a class="btn btn-sm" href="/{{.Blog.Alias}}/">{{t "common.back"}}</a>{{end}}
+  </div>
+  {{template "flash" .}}
+  {{template "postlist" .}}
+  {{template "pagination" .}}
+</main>
+{{template "footer" .}}{{end}}

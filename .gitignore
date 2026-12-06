@@ -1,0 +1,15 @@
+# Binaries and build output
+/blogfreely
+/dist/
+*.test
+
+# Runtime data
+/data/
+blogfreely.json
+*.db
+*.db-wal
+*.db-shm
+
+# Editor and OS noise
+.DS_Store
+*.swp

@@ -1,0 +1,35 @@
+{{define "admin_newsletters"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head">
+  <div>
+    <h1>{{t "admin.newsletters"}}</h1>
+    <p class="muted">{{index .Stats "confirmed"}} {{t "admin.subscribers_total"}}</p>
+  </div>
+  <a class="btn" href="/admin/newsletters/new">{{t "admin.new_newsletter"}}</a>
+</div>
+{{template "flash" .}}
+<section class="panel">
+  <table class="table">
+    <thead><tr><th>{{t "common.title"}}</th><th>{{t "common.status"}}</th><th>{{t "common.date"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .Newsletters}}
+      <tr>
+        <td><a href="/admin/newsletters/{{.ID}}">{{.Subject}}</a></td>
+        <td><span class="pill pill-{{.Status}}">{{.Status}}</span></td>
+        <td>{{date .CreatedAt}}</td>
+        <td class="row-actions">
+          <a class="btn btn-sm" href="/admin/newsletters/{{.ID}}">{{t "common.edit"}}</a>
+          <form method="post" action="/admin/newsletters/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    {{if not .Newsletters}}<tr><td colspan="4" class="muted">{{t "common.none"}}</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+{{template "pagination" .}}
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

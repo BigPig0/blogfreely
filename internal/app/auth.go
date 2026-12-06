@@ -1,0 +1,499 @@
+package app
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"blogfreely/internal/db"
+	"blogfreely/internal/federation"
+	"blogfreely/internal/i18n"
+	"blogfreely/internal/model"
+	"blogfreely/internal/security"
+)
+
+func (a *App) createSession(w http.ResponseWriter, r *http.Request, user *model.User) error {
+	token, err := security.RandomToken(32)
+	if err != nil {
+		return err
+	}
+	csrf, err := security.RandomToken(32)
+	if err != nil {
+		return err
+	}
+	sess := &model.Session{
+		TokenHash: security.TokenHash(token),
+		UserID:    user.ID,
+		CSRFToken: csrf,
+		IP:        a.clientIP(r),
+		UserAgent: trim(r.UserAgent(), 300),
+		ExpiresAt: time.Now().UTC().Add(time.Duration(a.cfg.SessionDays) * 24 * time.Hour).Format(time.RFC3339),
+	}
+	if err := a.store.CreateSession(sess); err != nil {
+		return err
+	}
+	a.setCookie(w, sessionCookie, token, a.cfg.SessionDays*24*60*60)
+	a.store.TouchLogin(user.ID)
+	return nil
+}
+
+func (a *App) setupPage(w http.ResponseWriter, r *http.Request) {
+	n, err := a.store.CountUsers()
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	if n > 0 {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	a.render(w, r, 200, "setup", &Page{Title: a.i18n.T(currentLang(r), "setup.title")})
+}
+
+func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
+	n, err := a.store.CountUsers()
+	if err != nil || n > 0 {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	siteName := strings.TrimSpace(r.FormValue("site_name"))
+	username := strings.TrimSpace(r.FormValue("username"))
+	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	password := r.FormValue("password")
+	form := map[string]string{"site_name": siteName, "username": username, "email": email}
+	fail := func(key string) {
+		a.render(w, r, 400, "setup", &Page{Title: a.i18n.T(currentLang(r), "setup.title"), Form: form,
+			Errors: []string{a.i18n.T(currentLang(r), key)}})
+	}
+	switch {
+	case siteName == "" || username == "" || email == "" || password == "":
+		fail("error.required")
+		return
+	case !validUsername(username):
+		fail("error.bad_request")
+		return
+	case !validEmail(email):
+		fail("error.bad_request")
+		return
+	case len(password) < 8:
+		fail("auth.password_short")
+		return
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		fail("error.server")
+		return
+	}
+	user := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: username,
+		Role: "admin", Status: "active", Language: a.defaultLang(), EmailVerified: true}
+	id, err := a.store.CreateUser(user)
+	if err != nil {
+		a.log.Error("setup create user", "err", err)
+		fail("error.server")
+		return
+	}
+	user.ID = id
+	if _, err := a.createBlogForUser(user, siteName, "", a.defaultLang()); err != nil {
+		a.log.Error("setup create blog", "err", err)
+	}
+	_ = a.store.SetSetting("site_name", siteName)
+	if err := a.createSession(w, r, user); err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	http.Redirect(w, r, "/admin?ok=setup.done", http.StatusSeeOther)
+}
+
+func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
+	if currentUser(r) != nil {
+		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+		return
+	}
+	a.render(w, r, 200, "login", &Page{Title: a.i18n.T(currentLang(r), "auth.login"),
+		Form: map[string]string{"next": r.URL.Query().Get("next")}})
+}
+
+func (a *App) loginPost(w http.ResponseWriter, r *http.Request) {
+	ip := a.clientIP(r)
+	if !a.limits.Allow("login:"+ip, 10, 15*time.Minute) {
+		a.renderError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+		return
+	}
+	login := strings.TrimSpace(r.FormValue("login"))
+	password := r.FormValue("password")
+	next := sanitizeNext(r.FormValue("next"))
+	if login == "" || password == "" {
+		a.renderError(w, r, 400, "error.required")
+		return
+	}
+	user, err := a.store.UserByLogin(login)
+	if err != nil || !security.VerifyPassword(user.PasswordHash, password) {
+		a.render(w, r, 401, "login", &Page{Title: a.i18n.T(currentLang(r), "auth.login"),
+			Form:   map[string]string{"login": login, "next": next},
+			Errors: []string{a.i18n.T(currentLang(r), "auth.invalid_credentials")}})
+		return
+	}
+	if user.Status != "active" {
+		a.render(w, r, 403, "login", &Page{Title: a.i18n.T(currentLang(r), "auth.login"),
+			Form:   map[string]string{"login": login, "next": next},
+			Errors: []string{a.i18n.T(currentLang(r), "auth.account_disabled")}})
+		return
+	}
+	if err := a.createSession(w, r, user); err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	a.limits.Reset("login:" + ip)
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (a *App) registerPage(w http.ResponseWriter, r *http.Request) {
+	if currentUser(r) != nil {
+		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+		return
+	}
+	if !a.store.BoolSetting("registration_open", a.cfg.RegistrationOpen) {
+		a.renderError(w, r, 403, "auth.registration_closed")
+		return
+	}
+	a.render(w, r, 200, "register", &Page{Title: a.i18n.T(currentLang(r), "auth.register")})
+}
+
+func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
+	if !a.store.BoolSetting("registration_open", a.cfg.RegistrationOpen) {
+		a.renderError(w, r, 403, "auth.registration_closed")
+		return
+	}
+	ip := a.clientIP(r)
+	if !a.limits.Allow("register:"+ip, 5, time.Hour) {
+		a.renderError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+		return
+	}
+	username := strings.TrimSpace(r.FormValue("username"))
+	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	display := strings.TrimSpace(r.FormValue("display_name"))
+	password := r.FormValue("password")
+	confirm := r.FormValue("password_confirm")
+	lang := currentLang(r)
+	form := map[string]string{"username": username, "email": email, "display_name": display}
+	fail := func(status int, key string) {
+		a.render(w, r, status, "register", &Page{Title: a.i18n.T(lang, "auth.register"), Form: form,
+			Errors: []string{a.i18n.T(lang, key)}})
+	}
+	switch {
+	case username == "" || email == "" || password == "":
+		fail(400, "error.required")
+		return
+	case !validUsername(username):
+		fail(400, "error.bad_request")
+		return
+	case !validEmail(email):
+		fail(400, "error.bad_request")
+		return
+	case len(password) < 8:
+		fail(400, "auth.password_short")
+		return
+	case password != confirm:
+		fail(400, "auth.password_mismatch")
+		return
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		fail(500, "error.server")
+		return
+	}
+	if display == "" {
+		display = username
+	}
+	user := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: display,
+		Role: "author", Status: "active", Language: lang}
+	id, err := a.store.CreateUser(user)
+	if err != nil {
+		if db.IsUnique(err) {
+			if _, e := a.store.UserByEmail(email); e == nil {
+				fail(409, "auth.email_taken")
+			} else {
+				fail(409, "auth.username_taken")
+			}
+			return
+		}
+		a.log.Error("register", "err", err)
+		fail(500, "error.server")
+		return
+	}
+	user.ID = id
+	if _, err := a.createBlogForUser(user, username, "", lang); err != nil {
+		a.log.Error("register create blog", "err", err)
+	}
+	if a.mail.Enabled() {
+		a.sendVerification(user, lang)
+	}
+	if err := a.createSession(w, r, user); err != nil {
+		fail(500, "error.server")
+		return
+	}
+	http.Redirect(w, r, "/admin?ok=auth.registration_success", http.StatusSeeOther)
+}
+
+func (a *App) logout(w http.ResponseWriter, r *http.Request) {
+	if sess := currentSession(r); sess != nil {
+		_ = a.store.DeleteSession(sess.TokenHash)
+	}
+	a.clearCookie(w, sessionCookie)
+	http.Redirect(w, r, "/?ok=auth.logged_out", http.StatusSeeOther)
+}
+
+func (a *App) forgotPage(w http.ResponseWriter, r *http.Request) {
+	a.render(w, r, 200, "forgot", &Page{Title: a.i18n.T(currentLang(r), "auth.forgot_title")})
+}
+
+func (a *App) forgotPost(w http.ResponseWriter, r *http.Request) {
+	ip := a.clientIP(r)
+	if !a.limits.Allow("forgot:"+ip, 5, time.Hour) {
+		a.renderError(w, r, http.StatusTooManyRequests, "error.rate_limited")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	lang := currentLang(r)
+	if user, err := a.store.UserByEmail(email); err == nil && a.mail.Enabled() {
+		token, err := security.RandomToken(32)
+		if err == nil {
+			if err := a.store.CreateToken(user.ID, "reset_password", security.TokenHash(token), time.Hour); err == nil {
+				link := a.abs("/reset?token=" + url.QueryEscape(token))
+				subject := a.i18n.T(lang, "auth.forgot_title")
+				body := fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>", subject, link, link)
+				_ = a.mail.Send(user.Email, subject, body, link, nil)
+			}
+		}
+	}
+	http.Redirect(w, r, "/forgot?ok=auth.reset_sent", http.StatusSeeOther)
+}
+
+func (a *App) resetPage(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	lang := currentLang(r)
+	if token == "" {
+		a.renderError(w, r, 400, "auth.reset_invalid")
+		return
+	}
+	if _, err := a.store.PeekToken(security.TokenHash(token), "reset_password"); err != nil {
+		a.renderError(w, r, 400, "auth.reset_invalid")
+		return
+	}
+	a.render(w, r, 200, "reset", &Page{Title: a.i18n.T(lang, "auth.reset_title"),
+		Form: map[string]string{"token": token}})
+}
+
+func (a *App) resetPost(w http.ResponseWriter, r *http.Request) {
+	token := r.FormValue("token")
+	password := r.FormValue("password")
+	confirm := r.FormValue("password_confirm")
+	lang := currentLang(r)
+	fail := func(key string) {
+		a.render(w, r, 400, "reset", &Page{Title: a.i18n.T(lang, "auth.reset_title"),
+			Form: map[string]string{"token": token}, Errors: []string{a.i18n.T(lang, key)}})
+	}
+	if password != confirm {
+		fail("auth.password_mismatch")
+		return
+	}
+	if len(password) < 8 {
+		fail("auth.password_short")
+		return
+	}
+	uid, err := a.store.ConsumeToken(security.TokenHash(token), "reset_password")
+	if err != nil {
+		a.renderError(w, r, 400, "auth.reset_invalid")
+		return
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		fail("error.server")
+		return
+	}
+	if err := a.store.SetPassword(uid, hash); err != nil {
+		fail("error.server")
+		return
+	}
+	_ = a.store.DeleteUserSessions(uid)
+	http.Redirect(w, r, "/login?ok=auth.reset_success", http.StatusSeeOther)
+}
+
+func (a *App) verifyEmail(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	uid, err := a.store.ConsumeToken(security.TokenHash(token), "verify_email")
+	if err != nil {
+		a.renderError(w, r, 400, "auth.verify_invalid")
+		return
+	}
+	_ = a.store.SetEmailVerified(uid)
+	http.Redirect(w, r, "/?ok=auth.verify_success", http.StatusSeeOther)
+}
+
+func (a *App) sendVerification(user *model.User, lang string) {
+	token, err := security.RandomToken(32)
+	if err != nil {
+		return
+	}
+	if err := a.store.CreateToken(user.ID, "verify_email", security.TokenHash(token), 48*time.Hour); err != nil {
+		return
+	}
+	link := a.abs("/verify?token=" + url.QueryEscape(token))
+	subject := a.siteName() + " — " + a.i18n.T(lang, "auth.verify_success")
+	body := fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>", a.i18n.T(lang, "auth.verify_success"), link, link)
+	_ = a.mail.Send(user.Email, subject, body, link, nil)
+}
+
+// createBlogForUser creates a blog with a unique alias and ActivityPub keys.
+func (a *App) createBlogForUser(user *model.User, title, description, lang string) (*model.Blog, error) {
+	baseAlias := strings.ToLower(strings.TrimSpace(user.Username))
+	if !aliasAvailable(baseAlias) {
+		baseAlias = fmt.Sprintf("user-%d", user.ID)
+	}
+	alias := baseAlias
+	for i := 2; i < 100; i++ {
+		if _, err := a.store.BlogByAlias(alias); errors.Is(err, sql.ErrNoRows) && aliasAvailable(alias) {
+			break
+		}
+		alias = fmt.Sprintf("%s-%d", baseAlias, i)
+	}
+	if lang == "" {
+		lang = a.defaultLang()
+	}
+	b := &model.Blog{
+		OwnerID:     user.ID,
+		Alias:       alias,
+		Title:       title,
+		Description: description,
+		Theme:       "default",
+		Language:    lang,
+		APEnabled:   a.cfg.Federation.Enabled,
+	}
+	if b.APEnabled {
+		priv, pub, err := federation.GenerateKeyPair()
+		if err != nil {
+			return nil, err
+		}
+		b.APPrivateKey, b.APPublicKey = priv, pub
+	}
+	id, err := a.store.CreateBlog(b)
+	if err != nil {
+		return nil, err
+	}
+	b.ID = id
+	return b, nil
+}
+
+// ---------- profile ----------
+
+func (a *App) adminProfile(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	tokens, _ := a.store.ListAPITokens(u.ID)
+	a.render(w, r, 200, "profile", &Page{
+		Title:     a.i18n.T(currentLang(r), "admin.profile"),
+		User:      u,
+		APITokens: tokens,
+	})
+}
+
+func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	display := strings.TrimSpace(r.FormValue("display_name"))
+	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	lang := i18n.Normalize(r.FormValue("language"))
+	if display == "" || !validEmail(email) {
+		http.Redirect(w, r, "/admin/profile?err=error.bad_request", http.StatusSeeOther)
+		return
+	}
+	if err := a.store.UpdateUserProfile(u.ID, display, email, lang); err != nil {
+		if db.IsUnique(err) {
+			http.Redirect(w, r, "/admin/profile?err=auth.email_taken", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		return
+	}
+	a.setCookie(w, langCookie, lang, 365*24*60*60)
+	http.Redirect(w, r, "/admin/profile?ok=auth.profile_saved", http.StatusSeeOther)
+}
+
+func (a *App) adminPasswordChange(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	current := r.FormValue("current_password")
+	next := r.FormValue("new_password")
+	confirm := r.FormValue("new_password_confirm")
+	if !security.VerifyPassword(u.PasswordHash, current) {
+		http.Redirect(w, r, "/admin/profile?err=auth.invalid_credentials", http.StatusSeeOther)
+		return
+	}
+	if next != confirm || len(next) < 8 {
+		http.Redirect(w, r, "/admin/profile?err=auth.password_mismatch", http.StatusSeeOther)
+		return
+	}
+	hash, err := security.HashPassword(next)
+	if err != nil {
+		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		return
+	}
+	if err := a.store.SetPassword(u.ID, hash); err != nil {
+		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		return
+	}
+	_ = a.store.DeleteUserSessions(u.ID)
+	if err := a.createSession(w, r, u); err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/profile?ok=auth.password_changed", http.StatusSeeOther)
+}
+
+func (a *App) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" {
+		http.Redirect(w, r, "/admin/profile?err=error.required", http.StatusSeeOther)
+		return
+	}
+	token, err := security.RandomToken(32)
+	if err != nil {
+		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		return
+	}
+	if err := a.store.CreateAPIToken(u.ID, name, security.TokenHash(token)); err != nil {
+		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		return
+	}
+	tokens, _ := a.store.ListAPITokens(u.ID)
+	a.render(w, r, 200, "profile", &Page{
+		Title:     a.i18n.T(currentLang(r), "admin.profile"),
+		User:      u,
+		APIToken:  token,
+		APITokens: tokens,
+	})
+}
+
+func (a *App) adminTokenDelete(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	_ = a.store.DeleteAPIToken(u.ID, name)
+	http.Redirect(w, r, "/admin/profile?ok=admin.deleted", http.StatusSeeOther)
+}

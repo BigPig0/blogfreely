@@ -1,0 +1,296 @@
+package app
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"runtime/debug"
+	"strings"
+
+	"blogfreely/internal/i18n"
+	"blogfreely/internal/model"
+	"blogfreely/internal/security"
+)
+
+type ctxKey int
+
+const (
+	ctxUser ctxKey = iota
+	ctxSession
+	ctxLang
+	ctxCSRF
+)
+
+func currentUser(r *http.Request) *model.User {
+	u, _ := r.Context().Value(ctxUser).(*model.User)
+	return u
+}
+
+func currentSession(r *http.Request) *model.Session {
+	s, _ := r.Context().Value(ctxSession).(*model.Session)
+	return s
+}
+
+func currentLang(r *http.Request) string {
+	if s, ok := r.Context().Value(ctxLang).(string); ok && s != "" {
+		return s
+	}
+	return "zh-CN"
+}
+
+func csrfFrom(r *http.Request) string {
+	s, _ := r.Context().Value(ctxCSRF).(string)
+	return s
+}
+
+func (a *App) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				a.log.Error("panic", "err", rec, "path", r.URL.Path, "stack", string(debug.Stack()))
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+			// Hard ceiling before CSRF parsing; individual handlers apply
+			// tighter limits (for example uploads).
+			r.Body = http.MaxBytesReader(w, r.Body, 34<<20)
+		}
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; "+
+				"media-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+		if a.cfg.IsHTTPS() {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) sessionMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(sessionCookie)
+		if err != nil || c.Value == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sess, user, err := a.store.SessionWithUser(security.TokenHash(c.Value))
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				a.log.Warn("session lookup", "err", err)
+			}
+			a.clearCookie(w, sessionCookie)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if user.Status != "active" {
+			_ = a.store.DeleteSession(sess.TokenHash)
+			a.clearCookie(w, sessionCookie)
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxUser, user)
+		ctx = context.WithValue(ctx, ctxSession, sess)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (a *App) langMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lang := ""
+		// Explicit switch: ?lang=en on a GET redirects to the clean URL.
+		if r.Method == http.MethodGet {
+			if q := r.URL.Query().Get("lang"); q != "" {
+				lang = i18n.Normalize(q)
+				a.setCookie(w, langCookie, lang, 365*24*60*60)
+				if u := currentUser(r); u != nil && u.Language != lang {
+					_ = a.store.UpdateUserProfile(u.ID, u.DisplayName, u.Email, lang)
+				}
+				q := r.URL.Query()
+				q.Del("lang")
+				target := r.URL.Path
+				if enc := q.Encode(); enc != "" {
+					target += "?" + enc
+				}
+				http.Redirect(w, r, target, http.StatusSeeOther)
+				return
+			}
+		}
+		if lang == "" {
+			if c, err := r.Cookie(langCookie); err == nil {
+				lang = i18n.Normalize(c.Value)
+			}
+		}
+		if lang == "" {
+			if u := currentUser(r); u != nil && u.Language != "" {
+				lang = i18n.Normalize(u.Language)
+			}
+		}
+		if lang == "" {
+			lang = a.defaultLang()
+		}
+		ctx := context.WithValue(r.Context(), ctxLang, lang)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (a *App) csrfMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := ""
+		if sess := currentSession(r); sess != nil {
+			token = sess.CSRFToken
+		} else if c, err := r.Cookie(csrfCookie); err == nil {
+			if v, ok := a.verifyCSRF(c.Value); ok {
+				token = v
+			}
+		}
+		if token == "" {
+			v, err := security.RandomToken(32)
+			if err != nil {
+				http.Error(w, "cannot create token", http.StatusInternalServerError)
+				return
+			}
+			token = v
+			a.setCookie(w, csrfCookie, a.signCSRF(v), 24*60*60)
+		}
+		ctx := context.WithValue(r.Context(), ctxCSRF, token)
+
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		// ActivityPub uses HTTP Signatures, and token-authenticated API calls
+		// do not rely on cookies.
+		if strings.HasPrefix(r.URL.Path, "/ap/") ||
+			strings.HasSuffix(r.URL.Path, "/inbox") ||
+			(strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Authorization") != "") {
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			if err := r.ParseMultipartForm(32 << 20); err != nil {
+				a.renderError(w, r, http.StatusBadRequest, "error.bad_request")
+				return
+			}
+		} else if err := r.ParseForm(); err != nil {
+			a.renderError(w, r, http.StatusBadRequest, "error.bad_request")
+			return
+		}
+		sent := r.FormValue("csrf")
+		if sent == "" {
+			sent = r.Header.Get("X-CSRF-Token")
+		}
+		if sent == "" || subtle.ConstantTimeCompare([]byte(sent), []byte(token)) != 1 {
+			a.renderError(w, r, http.StatusForbidden, "error.csrf")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (a *App) setCookie(w http.ResponseWriter, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   a.cfg.IsHTTPS(),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (a *App) clearCookie(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   a.cfg.IsHTTPS(),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// requireUser redirects anonymous visitors to the login page.
+func (a *App) requireUser(w http.ResponseWriter, r *http.Request) *model.User {
+	u := currentUser(r)
+	if u == nil {
+		next := r.URL.RequestURI()
+		http.Redirect(w, r, "/login?next="+urlQuery(next), http.StatusSeeOther)
+		return nil
+	}
+	return u
+}
+
+func (a *App) requireAdmin(w http.ResponseWriter, r *http.Request) *model.User {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return nil
+	}
+	if !u.IsAdmin() {
+		a.renderError(w, r, http.StatusForbidden, "error.forbidden")
+		return nil
+	}
+	return u
+}
+
+// apiUser authenticates via session or a personal API token.
+func (a *App) apiUser(r *http.Request) *model.User {
+	if u := currentUser(r); u != nil {
+		return u
+	}
+	h := r.Header.Get("Authorization")
+	if h == "" {
+		return nil
+	}
+	var token string
+	if after, ok := strings.CutPrefix(h, "Token "); ok {
+		token = strings.TrimSpace(after)
+	} else if after, ok := strings.CutPrefix(h, "Bearer "); ok {
+		token = strings.TrimSpace(after)
+	}
+	if token == "" {
+		return nil
+	}
+	u, err := a.store.UserByAPIToken(security.TokenHash(token))
+	if err != nil {
+		return nil
+	}
+	return u
+}
+
+func (a *App) ownedBlog(user *model.User, alias string) (*model.Blog, bool) {
+	b, err := a.store.BlogByAlias(alias)
+	if err != nil {
+		return nil, false
+	}
+	if user.IsAdmin() || b.OwnerID == user.ID {
+		return b, true
+	}
+	return b, false
+}
+
+func urlQuery(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "&", "%26"), "?", "%3F")
+}
+
+func (a *App) apiError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `{"error":%q}`, msg)
+}

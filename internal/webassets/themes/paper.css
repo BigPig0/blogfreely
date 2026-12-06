@@ -1,0 +1,23 @@
+/* Paper theme: warm background, serif reading, muted ink accents. */
+:root {
+  --bg: #fbf8f1;
+  --bg-soft: #f3ece0;
+  --bg-elev: #fffdf8;
+  --fg: #2c2620;
+  --fg-muted: #7b705f;
+  --border: #e5dccb;
+  --border-strong: #d3c6ae;
+  --accent: #9a5b2d;
+  --accent-fg: #fffaf2;
+  --accent-soft: #f6e3cf;
+  --danger: #a63a2c;
+  --ok: #4d6b3a;
+  --mark: #f6e2a8;
+  --radius: 8px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 1px rgba(90, 70, 40, .06), 0 10px 30px rgba(90, 70, 40, .06);
+  --font: Georgia, "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+}
+.brand-mark { background: #9a5b2d; }
+.article-body { font-size: 1.08rem; line-height: 1.9; }
+.nav > a, .nav .linklike { font-family: var(--font); }

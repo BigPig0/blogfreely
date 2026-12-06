@@ -1,0 +1,51 @@
+{{define "admin_users"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head"><h1>{{t "admin.users"}}</h1></div>
+{{template "flash" .}}
+<section class="panel">
+  <h2>{{t "admin.create_user"}}</h2>
+  <form method="post" action="/admin/users" class="form-grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>{{t "common.username"}}<input type="text" name="username" pattern="[A-Za-z0-9_-]{2,32}" required></label>
+    <label>{{t "common.email"}}<input type="email" name="email" required></label>
+    <label>{{t "auth.display_name"}}<input type="text" name="display_name" maxlength="80"></label>
+    <label>{{t "common.password"}}<input type="password" name="password" minlength="8" required></label>
+    <label>{{t "admin.role"}}
+      <select name="role"><option value="author">{{t "admin.author_role"}}</option><option value="admin">{{t "admin.admin_role"}}</option></select>
+    </label>
+    <div class="form-row align-end"><button class="btn" type="submit">{{t "common.create"}}</button></div>
+  </form>
+</section>
+<section class="panel">
+  <table class="table">
+    <thead><tr><th>{{t "common.username"}}</th><th>{{t "common.email"}}</th><th>{{t "admin.role"}}</th><th>{{t "common.status"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .Users}}
+      <tr>
+        <td><strong>{{.Username}}</strong><div class="small muted">{{.DisplayName}}</div></td>
+        <td>{{.Email}}</td>
+        <td><span class="pill">{{.Role}}</span></td>
+        <td><span class="pill pill-{{.Status}}">{{.Status}}</span></td>
+        <td>
+          <details class="reply-box">
+            <summary>{{t "common.edit"}}</summary>
+            <form method="post" action="/admin/users/{{.ID}}" class="stack">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <label>{{t "admin.role"}}
+                <select name="role"><option value="author" {{if eq .Role "author"}}selected{{end}}>{{t "admin.author_role"}}</option><option value="admin" {{if eq .Role "admin"}}selected{{end}}>{{t "admin.admin_role"}}</option></select>
+              </label>
+              <label>{{t "admin.disabled"}}
+                <select name="status"><option value="active" {{if eq .Status "active"}}selected{{end}}>{{t "admin.enabled"}}</option><option value="disabled" {{if eq .Status "disabled"}}selected{{end}}>{{t "admin.disabled"}}</option></select>
+              </label>
+              <label>{{t "admin.reset_password"}}<input type="password" name="password" minlength="8" placeholder="{{t "common.optional"}}"></label>
+              <button class="btn btn-sm" type="submit">{{t "common.save"}}</button>
+            </form>
+          </details>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

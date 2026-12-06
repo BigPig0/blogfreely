@@ -1,0 +1,25 @@
+{{define "login"}}{{template "head" .}}
+<main id="main" class="wrap auth-wrap">
+  <div class="auth-card">
+    <h1>{{t "auth.login_title"}}</h1>
+    <p class="muted">{{t "auth.login_hint"}}</p>
+    {{template "flash" .}}
+    {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+    <form method="post" action="/login" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="next" value="{{index .Form "next"}}">
+      <label>{{t "common.username"}} / {{t "common.email"}}
+        <input type="text" name="login" value="{{index .Form "login"}}" autocomplete="username" required autofocus>
+      </label>
+      <label>{{t "common.password"}}
+        <input type="password" name="password" autocomplete="current-password" required>
+      </label>
+      <button class="btn btn-block" type="submit">{{t "auth.login"}}</button>
+    </form>
+    <div class="auth-links">
+      <a href="/forgot">{{t "auth.forgot"}}</a>
+      <span>{{t "auth.no_account"}} <a href="/register">{{t "auth.register"}}</a></span>
+    </div>
+  </div>
+</main>
+{{template "footer" .}}{{end}}

@@ -1,0 +1,34 @@
+{{define "admin_media"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head"><h1>{{t "admin.media"}}</h1></div>
+{{template "flash" .}}
+<section class="panel">
+  <form method="post" action="/admin/upload" enctype="multipart/form-data" class="form-row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="file" name="file" accept="image/jpeg,image/png,image/gif,image/webp,image/svg+xml" required>
+    <button class="btn" type="submit">{{t "admin.upload"}}</button>
+    <span class="muted small">{{t "admin.upload_hint"}}</span>
+  </form>
+</section>
+<div class="media-grid">
+{{range .Media}}
+  <figure class="media-item">
+    {{if eq .MIME "image/svg+xml"}}<span class="media-icon">SVG</span>{{else}}<img src="/media/{{.Path}}" alt="{{.Filename}}" loading="lazy">{{end}}
+    <figcaption>
+      <div class="small"><strong>{{.Filename}}</strong></div>
+      <div class="small muted">{{formatBytes .Size}} · {{.Uploader}}</div>
+      <div class="media-actions">
+        <button class="linklike copy-btn" type="button" data-copy="{{$.BaseURL}}/media/{{.Path}}">{{t "common.copy"}}</button>
+        <form method="post" action="/admin/media/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+        </form>
+      </div>
+    </figcaption>
+  </figure>
+{{end}}
+</div>
+{{if not .Media}}<p class="empty">{{t "admin.no_media"}}</p>{{end}}
+{{template "pagination" .}}
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

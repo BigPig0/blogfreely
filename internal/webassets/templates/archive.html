@@ -1,0 +1,26 @@
+{{define "archive"}}{{template "head" .}}
+<main id="main" class="wrap">
+  <div class="section-head page-head">
+    <div>
+      <h1>{{t "nav.archive"}}</h1>
+      {{if .Blog}}<p class="muted">{{.Blog.Title}}</p>{{else}}<p class="muted">{{.SiteName}}</p>{{end}}
+    </div>
+    {{if .Blog}}<a class="btn btn-sm" href="/{{.Blog.Alias}}/">{{t "common.back"}}</a>{{end}}
+  </div>
+  <div class="year-chips">
+    {{range .YearCounts}}<span class="chip">{{.year}} <sup>{{.count}}</sup></span>{{end}}
+  </div>
+  {{template "flash" .}}
+  <div class="archive-list">
+    {{range .Posts}}
+    <div class="archive-item">
+      <time>{{date .PublishedAt}}</time>
+      <a href="/{{.BlogAlias}}/{{.Slug}}">{{.Title}}</a>
+      {{if not $.Blog}}<span class="badge">{{.BlogTitle}}</span>{{end}}
+    </div>
+    {{end}}
+    {{if not .Posts}}<p class="empty">{{t "home.empty"}}</p>{{end}}
+  </div>
+  {{template "pagination" .}}
+</main>
+{{template "footer" .}}{{end}}

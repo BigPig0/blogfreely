@@ -1,0 +1,24 @@
+/* Dark theme. */
+:root {
+  color-scheme: dark;
+  --bg: #0e1116;
+  --bg-soft: #161b22;
+  --bg-elev: #131820;
+  --fg: #e6e9ef;
+  --fg-muted: #98a1b0;
+  --border: #242b36;
+  --border-strong: #333d4b;
+  --accent: #6ea8fe;
+  --accent-fg: #08111f;
+  --accent-soft: #17243a;
+  --danger: #ff7b72;
+  --ok: #56d364;
+  --mark: #5a4a12;
+  --shadow: 0 1px 0 rgba(255, 255, 255, .02), 0 10px 30px rgba(0, 0, 0, .35);
+}
+.site-header { background: rgba(14, 17, 22, .85); }
+.brand-mark { background: linear-gradient(135deg, #6ea8fe, #a78bfa); color: #08111f; }
+.site-footer { background: #0b0e12; }
+pre { background: #0b0e12; }
+input[type=text], input[type=email], input[type=password], input[type=search], input[type=url], select, textarea { background: #0b0e12; }
+.avatar { color: #06101e; }
