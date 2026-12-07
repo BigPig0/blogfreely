@@ -88,8 +88,12 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 	total, _ := a.store.CountPosts(blog.ID, "published", 0)
 	followers, _ := a.store.CountFollowers(blog.ID)
 	u := currentUser(r)
+	title := blog.Title
+	if !strings.EqualFold(title, a.siteName()) {
+		title += " — " + a.siteName()
+	}
 	a.render(w, r, 200, "blog", &Page{
-		Title:       blog.Title + " — " + a.siteName(),
+		Title:       title,
 		Description: blog.Description,
 		Blog:        blog,
 		Posts:       posts,
