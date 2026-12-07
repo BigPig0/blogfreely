@@ -7,6 +7,15 @@
   </div>
 </div>
 {{template "flash" .}}
+{{if not .User.EmailVerified}}
+<div class="panel">
+  <h3>{{t "auth.verify_pending"}}</h3>
+  <form method="post" action="/admin/profile/verify" class="inline-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="btn btn-sm" type="submit">{{t "auth.resend_verify"}}</button>
+  </form>
+</div>
+{{end}}
 {{if .APIToken}}
 <div class="panel token-reveal">
   <h3>{{t "auth.api_token_created"}}</h3>

@@ -220,6 +220,34 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 		blogsCreated++
 	}
 
+	// Remote ActivityPub followers. Older databases may not have these
+	// tables, so failure is non-fatal.
+	followersImported := 0
+	if frows, err := src.Query(`SELECT rf.collection_id, ru.actor_id, ru.inbox, COALESCE(ru.shared_inbox,'')
+		FROM remotefollows rf JOIN remoteusers ru ON ru.id = rf.remote_user_id`); err == nil {
+		for frows.Next() {
+			var cid int64
+			var actorID, inbox, shared string
+			if err := frows.Scan(&cid, &actorID, &inbox, &shared); err != nil {
+				continue
+			}
+			blogID, ok := blogMap[cid]
+			if !ok || actorID == "" || inbox == "" {
+				continue
+			}
+			if dryRun {
+				fmt.Printf("follower %s -> blog %d\n", actorID, blogID)
+				followersImported++
+				continue
+			}
+			if err := a.store.SaveFollower(&model.Follower{BlogID: blogID, ActorID: actorID,
+				Inbox: inbox, SharedInbox: shared}); err == nil {
+				followersImported++
+			}
+		}
+		frows.Close()
+	}
+
 	// posts
 	rows, err = src.Query(`SELECT id, COALESCE(slug,''), title, content, privacy,
 		collection_id, owner_id, created, updated, pinned_position FROM posts ORDER BY created`)
@@ -338,8 +366,8 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 		}
 	}
 
-	fmt.Printf("WriteFreely import%s: users +%d, blogs +%d, posts +%d, skipped %d\n",
-		dryLabel(dryRun), created, blogsCreated, postsCreated, skipped)
+	fmt.Printf("WriteFreely import%s: users +%d, blogs +%d, posts +%d, followers +%d, skipped %d\n",
+		dryLabel(dryRun), created, blogsCreated, postsCreated, followersImported, skipped)
 	return nil
 }
 

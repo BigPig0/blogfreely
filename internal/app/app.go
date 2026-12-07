@@ -186,6 +186,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/profile", a.adminProfile)
 	mux.HandleFunc("POST /admin/profile", a.adminProfileSave)
 	mux.HandleFunc("POST /admin/profile/password", a.adminPasswordChange)
+	mux.HandleFunc("POST /admin/profile/verify", a.adminResendVerification)
 	mux.HandleFunc("POST /admin/profile/tokens", a.adminTokenCreate)
 	mux.HandleFunc("POST /admin/profile/tokens/delete", a.adminTokenDelete)
 

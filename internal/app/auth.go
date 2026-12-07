@@ -229,11 +229,17 @@ func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
 	if _, err := a.createBlogForUser(user, username, "", lang); err != nil {
 		a.log.Error("register create blog", "err", err)
 	}
-	if a.mail.Enabled() {
-		a.sendVerification(user, lang)
-	}
 	if err := a.createSession(w, r, user); err != nil {
 		fail(500, "error.server")
+		return
+	}
+	if a.mail.Enabled() {
+		if err := a.sendVerification(user, lang); err != nil {
+			a.log.Warn("send verification", "username", username, "err", err)
+			http.Redirect(w, r, "/admin?err=auth.verify_failed", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/admin?ok=auth.registration_verify_sent", http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/admin?ok=auth.registration_success", http.StatusSeeOther)
@@ -264,9 +270,13 @@ func (a *App) forgotPost(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			if err := a.store.CreateToken(user.ID, "reset_password", security.TokenHash(token), time.Hour); err == nil {
 				link := a.abs("/reset?token=" + url.QueryEscape(token))
-				subject := a.i18n.T(lang, "auth.forgot_title")
-				body := fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>", subject, link, link)
-				_ = a.mail.Send(user.Email, subject, body, link, nil)
+				subject := a.siteName() + " — " + a.i18n.T(lang, "auth.reset_subject")
+				body := fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>",
+					a.i18n.T(lang, "auth.reset_body"), link, link)
+				text := a.i18n.T(lang, "auth.reset_body") + "\n" + link
+				if err := a.mail.Send(user.Email, subject, body, text, nil); err != nil {
+					a.log.Warn("send password reset", "user", user.ID, "err", err)
+				}
 			}
 		}
 	}
@@ -334,18 +344,20 @@ func (a *App) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?ok=auth.verify_success", http.StatusSeeOther)
 }
 
-func (a *App) sendVerification(user *model.User, lang string) {
+func (a *App) sendVerification(user *model.User, lang string) error {
 	token, err := security.RandomToken(32)
 	if err != nil {
-		return
+		return err
 	}
 	if err := a.store.CreateToken(user.ID, "verify_email", security.TokenHash(token), 48*time.Hour); err != nil {
-		return
+		return err
 	}
 	link := a.abs("/verify?token=" + url.QueryEscape(token))
-	subject := a.siteName() + " — " + a.i18n.T(lang, "auth.verify_success")
-	body := fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>", a.i18n.T(lang, "auth.verify_success"), link, link)
-	_ = a.mail.Send(user.Email, subject, body, link, nil)
+	subject := a.siteName() + " — " + a.i18n.T(lang, "auth.verify_subject")
+	body := fmt.Sprintf("<p>%s</p><p>%s</p><p><a href=%q>%s</a></p>",
+		templateEscape(a.siteName()), a.i18n.T(lang, "auth.verify_body"), link, link)
+	text := a.i18n.T(lang, "auth.verify_body") + "\n" + link
+	return a.mail.Send(user.Email, subject, body, text, nil)
 }
 
 // createBlogForUser creates a blog with a unique alias and ActivityPub keys.
@@ -415,6 +427,7 @@ func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/profile?err=error.bad_request", http.StatusSeeOther)
 		return
 	}
+	emailChanged := !strings.EqualFold(u.Email, email)
 	if err := a.store.UpdateUserProfile(u.ID, display, email, lang); err != nil {
 		if db.IsUnique(err) {
 			http.Redirect(w, r, "/admin/profile?err=auth.email_taken", http.StatusSeeOther)
@@ -424,7 +437,42 @@ func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.setCookie(w, langCookie, lang, 365*24*60*60)
+	if emailChanged && a.mail.Enabled() {
+		u.Email = email
+		if err := a.sendVerification(u, lang); err != nil {
+			a.log.Warn("send verification after email change", "user", u.ID, "err", err)
+			http.Redirect(w, r, "/admin/profile?err=auth.verify_failed", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/admin/profile?ok=auth.verify_sent", http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, "/admin/profile?ok=auth.profile_saved", http.StatusSeeOther)
+}
+
+func (a *App) adminResendVerification(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	if u.EmailVerified {
+		http.Redirect(w, r, "/admin/profile?ok=auth.verify_success", http.StatusSeeOther)
+		return
+	}
+	if !a.mail.Enabled() {
+		http.Redirect(w, r, "/admin/profile?err=error.mail_disabled", http.StatusSeeOther)
+		return
+	}
+	if !a.limits.Allow(fmt.Sprintf("verify:%d", u.ID), 3, time.Hour) {
+		http.Redirect(w, r, "/admin/profile?err=error.rate_limited", http.StatusSeeOther)
+		return
+	}
+	if err := a.sendVerification(u, currentLang(r)); err != nil {
+		a.log.Warn("resend verification", "user", u.ID, "err", err)
+		http.Redirect(w, r, "/admin/profile?err=auth.verify_failed", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/profile?ok=auth.verify_sent", http.StatusSeeOther)
 }
 
 func (a *App) adminPasswordChange(w http.ResponseWriter, r *http.Request) {

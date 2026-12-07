@@ -107,8 +107,10 @@ func (s *Store) ListUsers() ([]*model.User, error) {
 }
 
 func (s *Store) UpdateUserProfile(id int64, display, email, lang string) error {
-	_, err := s.DB.Exec(`UPDATE users SET display_name=?, email=?, language=?, updated_at=? WHERE id=?`,
-		display, email, lang, nowRFC(), id)
+	_, err := s.DB.Exec(`UPDATE users SET display_name=?, language=?,
+		email_verified=CASE WHEN lower(email)=lower(?) THEN email_verified ELSE 0 END,
+		email=?, updated_at=? WHERE id=?`,
+		display, lang, email, email, nowRFC(), id)
 	return err
 }
 

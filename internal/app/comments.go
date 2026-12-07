@@ -211,7 +211,16 @@ func (a *App) adminCommentStatus(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/comments?err=error.bad_request", http.StatusSeeOther)
 		return
 	}
-	_ = a.store.SetCommentStatus(id, status)
+	wasApproved := c.Status == "approved"
+	if err := a.store.SetCommentStatus(id, status); err != nil {
+		http.Redirect(w, r, "/admin/comments?err=error.server", http.StatusSeeOther)
+		return
+	}
+	if status == "approved" && !wasApproved {
+		if post, err := a.store.PostByID(c.PostID); err == nil {
+			a.notifyComment(post, c)
+		}
+	}
 	http.Redirect(w, r, "/admin/comments?ok=admin.saved", http.StatusSeeOther)
 }
 
