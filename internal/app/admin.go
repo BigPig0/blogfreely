@@ -17,7 +17,7 @@ import (
 	"blogfreely/internal/security"
 )
 
-var themeNames = []string{"default", "paper", "dark", "mono"}
+var themeNames = []string{"default", "paper", "dark", "mono", "painkiller"}
 
 func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	u := a.requireUser(w, r)

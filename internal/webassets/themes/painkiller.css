@@ -1,0 +1,101 @@
+/* Painkiller Bullet palette, adapted for the Blogfreely layout.
+ * Keeps the old dark background / mint accent look while letting the new
+ * templates use their normal components. */
+:root {
+  color-scheme: dark;
+  --bg: #232931;
+  --bg-soft: #2b323c;
+  --bg-elev: #2b323c;
+  --fg: #cccccc;
+  --fg-muted: #8a919c;
+  --border: #393e46;
+  --border-strong: #4a525d;
+  --accent: #4ecca3;
+  --accent-fg: #1b1f24;
+  --accent-soft: rgba(78, 204, 163, .12);
+  --danger: #ff6b6b;
+  --ok: #4ecca3;
+  --mark: rgba(78, 204, 163, .28);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --shadow: 0 14px 38px rgba(0, 0, 0, .16);
+  --font: "SFMono-Regular", Consolas, "Liberation Mono", "Noto Sans Mono CJK SC", "Microsoft YaHei", monospace;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+html { background: var(--bg); }
+body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(900px 480px at 12% -8%, var(--accent-soft), transparent 62%),
+    radial-gradient(720px 420px at 100% 0%, var(--accent-soft), transparent 55%);
+  background-attachment: fixed;
+}
+
+.site-header {
+  background: rgba(35, 41, 49, .9);
+  border-bottom-color: var(--border);
+}
+.brand { color: var(--fg); }
+.brand-mark {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.nav > a, .nav .linklike { color: var(--fg-muted); }
+.nav > a:hover, .nav .linklike:hover { color: var(--fg); background: var(--bg-soft); }
+.lang-switch { border-color: var(--border); }
+.lang-switch a { color: var(--fg-muted); }
+.lang-switch a:hover { background: var(--accent-soft); color: var(--accent); }
+
+.post-card {
+  background: var(--bg-soft);
+  border-color: var(--border);
+  box-shadow: none;
+}
+.post-card:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.post-card-title a { color: var(--fg); }
+.post-card-title a:hover { color: var(--accent); }
+.post-card-meta, .post-card-summary { color: var(--fg-muted); }
+.post-card-summary { color: var(--fg); opacity: .82; }
+.badge, .tag, .chip, .pill { background: var(--bg); border-color: var(--border); color: var(--fg-muted); }
+a.badge:hover, .tag:hover, .chip:hover, .chip.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.btn { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.btn-ghost { background: transparent; color: var(--fg); border-color: var(--border-strong); }
+.btn-ghost:hover { background: var(--bg-soft); }
+
+.panel, .comment, .auth-card, .stat-card, .media-item, .preview-pane {
+  background: var(--bg-soft);
+  border-color: var(--border);
+}
+.comment .comment { background: var(--bg); }
+.article-body { color: var(--fg); }
+.article-body a { color: var(--accent); }
+.article-body th, .article-body td { border-color: var(--border); }
+.article-foot { border-top-color: var(--border); }
+
+pre, code { background: var(--bg-soft); }
+pre { border-color: var(--border); }
+blockquote { border-left-color: var(--accent); background: var(--bg-soft); color: var(--fg); }
+
+.site-footer {
+  background: #1d232b;
+  border-top-color: var(--border);
+}
+.footer-inner p, .footer-meta { color: var(--fg-muted); }
+.footer-links a { color: var(--fg-muted); }
+.footer-links a:hover { color: var(--accent); }
+
+input[type=text], input[type=email], input[type=password], input[type=search],
+input[type=url], select, textarea {
+  background: var(--bg);
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+input::placeholder, textarea::placeholder { color: var(--fg-muted); }
+label { color: var(--fg); }
+.admin-side { background: var(--bg-soft); border-color: var(--border); }
+.admin-side a { color: var(--fg-muted); }
+.admin-side a:hover { background: var(--bg); color: var(--fg); }
+.admin-side a.active { background: var(--accent); color: var(--accent-fg); }
+.table th { color: var(--fg-muted); }
+.table td, .table th { border-bottom-color: var(--border); }
