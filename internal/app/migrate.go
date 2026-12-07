@@ -132,22 +132,23 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 
 	// collections (blogs)
 	rows, err = src.Query(`SELECT id, COALESCE(alias,''), title, COALESCE(description,''),
-		privacy, owner_id FROM collections ORDER BY id`)
+		COALESCE(style_sheet,''), privacy, owner_id FROM collections ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read collections: %w", err)
 	}
 	type wfCollection struct {
-		id      int64
-		alias   string
-		title   string
-		desc    string
-		privacy int
-		owner   int64
+		id        int64
+		alias     string
+		title     string
+		desc      string
+		customCSS string
+		privacy   int
+		owner     int64
 	}
 	var collections []wfCollection
 	for rows.Next() {
 		var c wfCollection
-		if err := rows.Scan(&c.id, &c.alias, &c.title, &c.desc, &c.privacy, &c.owner); err != nil {
+		if err := rows.Scan(&c.id, &c.alias, &c.title, &c.desc, &c.customCSS, &c.privacy, &c.owner); err != nil {
 			rows.Close()
 			return err
 		}
@@ -202,7 +203,7 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 			continue
 		}
 		b := &model.Blog{OwnerID: ownerID, Alias: alias, Title: c.title, Description: c.desc,
-			Theme: "default", Language: lang, APEnabled: a.cfg.Federation.Enabled}
+			Theme: "default", CustomCSS: c.customCSS, Language: lang, APEnabled: a.cfg.Federation.Enabled}
 		if b.APEnabled {
 			if k, ok := actorKeys[c.id]; ok && strings.Contains(k.priv, "PRIVATE KEY") && strings.Contains(k.pub, "PUBLIC KEY") {
 				b.APPrivateKey, b.APPublicKey = k.priv, k.pub

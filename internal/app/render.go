@@ -33,7 +33,7 @@ type Page struct {
 	Blog            *model.Blog
 	CSRF            string
 	ThemeCSS        string
-	CustomCSS       string
+	CustomCSS       template.CSS
 	Flash           string
 	FlashKind       string
 	Year            int
@@ -244,7 +244,7 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	}
 	p.ThemeCSS = "/themes/" + theme + ".css"
 	if p.Blog != nil {
-		p.CustomCSS = p.Blog.CustomCSS
+		p.CustomCSS = template.CSS(p.Blog.CustomCSS)
 	}
 	if ok := r.URL.Query().Get("ok"); ok != "" {
 		p.Flash = a.i18n.T(lang, ok)

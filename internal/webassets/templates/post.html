@@ -55,7 +55,7 @@
       </form>
       {{else}}
         <div class="panel comment-login">
-          <p>{{t "newsletter.subscribe_hint"}}</p>
+          <p>{{t "post.comment_login_hint"}}</p>
           <a class="btn" href="/login?next={{urlquery (printf "/%s/%s" .Blog.Alias .Post.Slug)}}">{{t "post.login_to_comment"}}</a>
         </div>
       {{end}}
