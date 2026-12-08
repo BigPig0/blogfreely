@@ -229,6 +229,9 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	if p.Path == "" {
 		p.Path = r.URL.Path
 	}
+	if p.CurrentPath == "" {
+		p.CurrentPath = r.URL.RequestURI()
+	}
 	p.User = currentUser(r)
 	p.IsAdmin = p.User != nil && p.User.IsAdmin()
 	p.CSRF = csrfFrom(r)

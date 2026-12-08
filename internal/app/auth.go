@@ -110,7 +110,7 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
 	if u := currentUser(r); u != nil {
-		http.Redirect(w, r, homeFor(u), http.StatusSeeOther)
+		http.Redirect(w, r, loginTarget(r, r.URL.Query().Get("next")), http.StatusSeeOther)
 		return
 	}
 	a.render(w, r, 200, "login", &Page{Title: a.i18n.T(currentLang(r), "auth.login"),
@@ -148,10 +148,35 @@ func (a *App) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limits.Reset("login:" + ip)
-	if next == "" {
-		next = homeFor(user)
+	http.Redirect(w, r, loginTarget(r, next), http.StatusSeeOther)
+}
+
+// loginTarget returns where to send a user after signing in. It honours a
+// validated next path, then falls back to the page the login form was opened
+// from, and finally to the site home page. It never forces a dashboard jump.
+func loginTarget(r *http.Request, next string) string {
+	if next = sanitizeNext(next); next != "" && next != "/login" && !strings.HasPrefix(next, "/login?") {
+		return next
 	}
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	if ref := r.Header.Get("Referer"); ref != "" {
+		if u, err := url.Parse(ref); err == nil && u.Host == r.Host &&
+			(u.Scheme == "http" || u.Scheme == "https") {
+			p := u.EscapedPath()
+			if p == "" {
+				p = "/"
+			}
+			if u.RawQuery != "" {
+				p += "?" + u.RawQuery
+			}
+			if p == "/login" || strings.HasPrefix(p, "/login?") {
+				return "/"
+			}
+			if safe := sanitizeNext(p); safe != "" {
+				return safe
+			}
+		}
+	}
+	return "/"
 }
 
 func (a *App) registerPage(w http.ResponseWriter, r *http.Request) {
@@ -364,7 +389,14 @@ func (a *App) sendVerification(user *model.User, lang string) error {
 }
 
 // createBlogForUser creates a blog with a unique alias and ActivityPub keys.
+// Regular accounts are limited to one blog; calling this again returns the
+// existing one instead of creating a duplicate.
 func (a *App) createBlogForUser(user *model.User, title, description, lang string) (*model.Blog, error) {
+	if !user.IsAdmin() {
+		if existing, err := a.store.BlogsByOwner(user.ID); err == nil && len(existing) > 0 {
+			return existing[0], nil
+		}
+	}
 	baseAlias := strings.ToLower(strings.TrimSpace(user.Username))
 	if !aliasAvailable(baseAlias) {
 		baseAlias = fmt.Sprintf("user-%d", user.ID)

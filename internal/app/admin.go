@@ -568,6 +568,12 @@ func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/blogs?err=error.bad_request")
 		return
 	}
+	// Regular accounts may only own one blog. Administrators are exempt and
+	// can keep several publications under one account.
+	if existing, err := a.store.BlogsByOwner(owner.ID); err == nil && len(existing) > 0 && !owner.IsAdmin() {
+		areaRedirect(w, r, "/blogs?err=error.one_blog")
+		return
+	}
 	alias := strings.ToLower(strings.TrimSpace(r.FormValue("alias")))
 	title := strings.TrimSpace(r.FormValue("title"))
 	if !aliasAvailable(alias) || title == "" {

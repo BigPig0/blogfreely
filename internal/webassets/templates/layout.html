@@ -37,7 +37,7 @@
           <button type="submit" class="linklike">{{t "nav.logout"}}</button>
         </form>
       {{else}}
-        <a href="/login">{{t "nav.login"}}</a>
+        <a href="/login?next={{urlquery .CurrentPath}}">{{t "nav.login"}}</a>
         <a class="btn btn-sm" href="/register">{{t "nav.register"}}</a>
       {{end}}
       <span class="lang-switch"><a href="?lang=zh-CN" title="中文">中</a><a href="?lang=en" title="English">EN</a></span>

@@ -84,6 +84,7 @@ var zhCN = map[string]string{
 	"me.comments_total": "文章收到的评论",
 	"me.blogs_total":    "我的博客",
 	"me.pending":        "待审核评论",
+	"me.one_blog_hint":  "每个账号只能绑定一个博客，可在这里编辑它的名称、主题和样式。",
 
 	"common.save":           "保存",
 	"common.cancel":         "取消",
@@ -336,6 +337,7 @@ var zhCN = map[string]string{
 	"error.upload_size":   "文件超过大小限制。",
 	"error.slug_taken":    "该链接别名已被占用。",
 	"error.required":      "请填写所有必填项。",
+	"error.one_blog":      "每个账号只能绑定一个博客。",
 }
 
 var en = map[string]string{
@@ -363,6 +365,7 @@ var en = map[string]string{
 	"me.comments_total": "Comments on my posts",
 	"me.blogs_total":    "My blogs",
 	"me.pending":        "Pending comments",
+	"me.one_blog_hint":  "Each account is limited to one blog. Edit its title, theme and styling here.",
 
 	"common.save":           "Save",
 	"common.cancel":         "Cancel",
@@ -615,4 +618,5 @@ var en = map[string]string{
 	"error.upload_size":   "File exceeds the size limit.",
 	"error.slug_taken":    "That slug is already in use.",
 	"error.required":      "Please fill in all required fields.",
+	"error.one_blog":      "Each account can only have one blog.",
 }
