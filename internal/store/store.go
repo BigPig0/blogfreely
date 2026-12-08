@@ -28,19 +28,24 @@ func futureRFC(d time.Duration) string {
 // ---------- users ----------
 
 const userCols = `id, username, email, password_hash, display_name, role, status,
-	language, email_verified, created_at, updated_at, last_login_at`
+	language, email_verified, can_create_blogs, max_blogs, created_at, updated_at, last_login_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(sc scanner) (*model.User, error) {
 	var u model.User
-	var verified int
+	var verified, canCreate int
 	err := sc.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.DisplayName,
-		&u.Role, &u.Status, &u.Language, &verified, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
+		&u.Role, &u.Status, &u.Language, &verified, &canCreate, &u.MaxBlogs,
+		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
 	if err != nil {
 		return nil, err
 	}
 	u.EmailVerified = verified == 1
+	u.CanCreateBlogs = canCreate == 1
+	if u.MaxBlogs < 1 {
+		u.MaxBlogs = 1
+	}
 	return &u, nil
 }
 
@@ -56,10 +61,15 @@ func (s *Store) CreateUser(u *model.User) (int64, error) {
 	if u.Status == "" {
 		u.Status = "active"
 	}
+	if u.MaxBlogs < 1 {
+		u.MaxBlogs = 1
+	}
 	res, err := s.DB.Exec(`INSERT INTO users
-		(username,email,password_hash,display_name,role,status,language,email_verified,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.Language, boolInt(u.EmailVerified), u.CreatedAt, u.UpdatedAt)
+		(username,email,password_hash,display_name,role,status,language,email_verified,
+		can_create_blogs,max_blogs,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.Language,
+		boolInt(u.EmailVerified), boolInt(u.CanCreateBlogs), u.MaxBlogs, u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -121,6 +131,15 @@ func (s *Store) SetPassword(id int64, hash string) error {
 
 func (s *Store) SetUserRoleStatus(id int64, role, status string) error {
 	_, err := s.DB.Exec(`UPDATE users SET role=?, status=?, updated_at=? WHERE id=?`, role, status, nowRFC(), id)
+	return err
+}
+
+func (s *Store) SetUserBlogPolicy(id int64, canCreate bool, maxBlogs int) error {
+	if maxBlogs < 1 {
+		maxBlogs = 1
+	}
+	_, err := s.DB.Exec(`UPDATE users SET can_create_blogs=?, max_blogs=?, updated_at=? WHERE id=?`,
+		boolInt(canCreate), maxBlogs, nowRFC(), id)
 	return err
 }
 

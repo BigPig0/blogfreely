@@ -445,6 +445,21 @@ func (a *App) adminUsers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// blogPolicyFromForm reads the per-account blog policy fields shared by the
+// user create and edit forms. A disabled policy keeps the stored limit so it
+// is restored when the administrator re-enables creation.
+func blogPolicyFromForm(r *http.Request) (bool, int) {
+	canCreate := r.FormValue("can_create_blogs") == "1"
+	maxBlogs := 1
+	if v, err := strconv.Atoi(strings.TrimSpace(r.FormValue("max_blogs"))); err == nil && v > 0 {
+		maxBlogs = v
+	}
+	if maxBlogs > 100 {
+		maxBlogs = 100
+	}
+	return canCreate, maxBlogs
+}
+
 func (a *App) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 	u := a.requireAdmin(w, r)
 	if u == nil {
@@ -470,8 +485,10 @@ func (a *App) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 	if display == "" {
 		display = username
 	}
+	canCreate, maxBlogs := blogPolicyFromForm(r)
 	newUser := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: display,
-		Role: role, Status: "active", Language: a.defaultLang(), EmailVerified: true}
+		Role: role, Status: "active", Language: a.defaultLang(), EmailVerified: true,
+		CanCreateBlogs: canCreate, MaxBlogs: maxBlogs}
 	id, err := a.store.CreateUser(newUser)
 	if err != nil {
 		if db.IsUnique(err) {
@@ -516,6 +533,11 @@ func (a *App) adminUserUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/users?err=error.server", http.StatusSeeOther)
 		return
 	}
+	canCreate, maxBlogs := blogPolicyFromForm(r)
+	if err := a.store.SetUserBlogPolicy(id, canCreate, maxBlogs); err != nil {
+		http.Redirect(w, r, "/admin/users?err=error.server", http.StatusSeeOther)
+		return
+	}
 	if pw := r.FormValue("password"); pw != "" {
 		if len(pw) < 8 {
 			http.Redirect(w, r, "/admin/users?err=auth.password_short", http.StatusSeeOther)
@@ -539,15 +561,17 @@ func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
 	}
 	adminArea := isAdminArea(r)
 	blogs := a.blogsForArea(u, adminArea)
+	canCreate := u.IsAdmin() || (u.CanCreateBlogs && len(blogs) < u.MaxBlogs)
 	var users []*model.User
 	if adminArea && u.IsAdmin() {
 		users, _ = a.store.ListUsers()
 	}
 	a.render(w, r, 200, "admin_blogs", &Page{
-		Title: a.i18n.T(currentLang(r), "admin.blogs"),
-		User:  u,
-		Blogs: blogs,
-		Users: users,
+		Title:         a.i18n.T(currentLang(r), "admin.blogs"),
+		User:          u,
+		Blogs:         blogs,
+		Users:         users,
+		CanCreateBlog: canCreate,
 	})
 }
 
@@ -568,11 +592,19 @@ func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/blogs?err=error.bad_request")
 		return
 	}
-	// Regular accounts may only own one blog. Administrators are exempt and
-	// can keep several publications under one account.
-	if existing, err := a.store.BlogsByOwner(owner.ID); err == nil && len(existing) > 0 && !owner.IsAdmin() {
-		areaRedirect(w, r, "/blogs?err=error.one_blog")
-		return
+	// Administrators can keep several publications under one account. Every
+	// other account follows the policy an administrator configured: whether
+	// it may create blogs at all, and how many it may own in total.
+	if !owner.IsAdmin() {
+		existing, _ := a.store.BlogsByOwner(owner.ID)
+		if !owner.CanCreateBlogs {
+			areaRedirect(w, r, "/blogs?err=error.blog_forbidden")
+			return
+		}
+		if len(existing) >= owner.MaxBlogs {
+			areaRedirect(w, r, "/blogs?err=error.blog_limit")
+			return
+		}
 	}
 	alias := strings.ToLower(strings.TrimSpace(r.FormValue("alias")))
 	title := strings.TrimSpace(r.FormValue("title"))

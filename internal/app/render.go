@@ -74,6 +74,7 @@ type Page struct {
 	Handle        string
 	IsAdmin       bool
 	IsOwner       bool
+	CanCreateBlog bool
 	ParentID      int64
 	APIToken      string
 	APITokens     []map[string]string

@@ -5,18 +5,20 @@ package model
 
 // User is an account. Every user may own one or more blogs.
 type User struct {
-	ID            int64
-	Username      string
-	Email         string
-	PasswordHash  string
-	DisplayName   string
-	Role          string // admin | author
-	Status        string // active | disabled
-	Language      string
-	EmailVerified bool
-	CreatedAt     string
-	UpdatedAt     string
-	LastLoginAt   string
+	ID             int64
+	Username       string
+	Email          string
+	PasswordHash   string
+	DisplayName    string
+	Role           string // admin | author
+	Status         string // active | disabled
+	Language       string
+	EmailVerified  bool
+	CanCreateBlogs bool
+	MaxBlogs       int
+	CreatedAt      string
+	UpdatedAt      string
+	LastLoginAt    string
 }
 
 func (u *User) IsAdmin() bool { return u != nil && u.Role == "admin" }

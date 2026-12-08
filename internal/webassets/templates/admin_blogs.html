@@ -2,8 +2,7 @@
 {{template "sidebar" .}}
 <div class="admin-head"><h1>{{if .IsAdminArea}}{{t "admin.blogs"}}{{else}}{{t "me.blogs"}}{{end}}</h1></div>
 {{template "flash" .}}
-{{if and (not .IsAdmin) (not .IsAdminArea) .Blogs}}<p class="muted">{{t "me.one_blog_hint"}}</p>{{end}}
-{{if or .IsAdmin .IsAdminArea (not .Blogs)}}
+{{if .CanCreateBlog}}
 <section class="panel">
   <h2>{{t "common.create"}}</h2>
   <form method="post" action="{{$base}}/blogs" class="form-grid">
@@ -21,6 +20,8 @@
     <div class="form-row align-end"><button class="btn" type="submit">{{t "common.create"}}</button></div>
   </form>
 </section>
+{{else}}
+<p class="muted">{{t "me.no_more_blogs"}}</p>
 {{end}}
 <div class="blog-admin-list">
 {{range .Blogs}}

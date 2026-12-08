@@ -13,18 +13,23 @@
     <label>{{t "admin.role"}}
       <select name="role"><option value="author">{{t "admin.author_role"}}</option><option value="admin">{{t "admin.admin_role"}}</option></select>
     </label>
+    <label>{{t "admin.can_create_blogs"}}
+      <select name="can_create_blogs"><option value="0">{{t "common.no"}}</option><option value="1">{{t "common.yes"}}</option></select>
+    </label>
+    <label>{{t "admin.max_blogs"}}<input type="number" name="max_blogs" min="1" max="100" value="1"></label>
     <div class="form-row align-end"><button class="btn" type="submit">{{t "common.create"}}</button></div>
   </form>
 </section>
 <section class="panel">
   <table class="table">
-    <thead><tr><th>{{t "common.username"}}</th><th>{{t "common.email"}}</th><th>{{t "admin.role"}}</th><th>{{t "common.status"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <thead><tr><th>{{t "common.username"}}</th><th>{{t "common.email"}}</th><th>{{t "admin.role"}}</th><th>{{t "admin.blog_quota"}}</th><th>{{t "common.status"}}</th><th>{{t "common.actions"}}</th></tr></thead>
     <tbody>
     {{range .Users}}
       <tr>
         <td><strong>{{.Username}}</strong><div class="small muted">{{.DisplayName}}</div></td>
         <td>{{.Email}}</td>
         <td><span class="pill">{{.Role}}</span></td>
+        <td>{{if .IsAdmin}}∞{{else if .CanCreateBlogs}}{{.MaxBlogs}}{{else}}—{{end}}</td>
         <td><span class="pill pill-{{.Status}}">{{.Status}}</span></td>
         <td>
           <details class="reply-box">
@@ -37,6 +42,13 @@
               <label>{{t "admin.disabled"}}
                 <select name="status"><option value="active" {{if eq .Status "active"}}selected{{end}}>{{t "admin.enabled"}}</option><option value="disabled" {{if eq .Status "disabled"}}selected{{end}}>{{t "admin.disabled"}}</option></select>
               </label>
+              <label>{{t "admin.can_create_blogs"}}
+                <select name="can_create_blogs">
+                  <option value="0" {{if not .CanCreateBlogs}}selected{{end}}>{{t "common.no"}}</option>
+                  <option value="1" {{if .CanCreateBlogs}}selected{{end}}>{{t "common.yes"}}</option>
+                </select>
+              </label>
+              <label>{{t "admin.max_blogs"}}<input type="number" name="max_blogs" min="1" max="100" value="{{.MaxBlogs}}"></label>
               <label>{{t "admin.reset_password"}}<input type="password" name="password" minlength="8" placeholder="{{t "common.optional"}}"></label>
               <button class="btn btn-sm" type="submit">{{t "common.save"}}</button>
             </form>

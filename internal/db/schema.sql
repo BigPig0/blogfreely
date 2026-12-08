@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS users (
     status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
     language       TEXT NOT NULL DEFAULT '',
     email_verified INTEGER NOT NULL DEFAULT 0,
+    can_create_blogs INTEGER NOT NULL DEFAULT 0,
+    max_blogs      INTEGER NOT NULL DEFAULT 1,
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     last_login_at  TEXT NOT NULL DEFAULT ''

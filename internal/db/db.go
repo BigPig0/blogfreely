@@ -46,12 +46,55 @@ func Open(path string) (*sql.DB, error) {
 		database.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := migrate(database); err != nil {
+		database.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	if _, err := database.Exec(`INSERT INTO schema_meta(key, value) VALUES('version','1')
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`); err != nil {
 		database.Close()
 		return nil, err
 	}
 	return database, nil
+}
+
+// migrate adds columns introduced after the initial schema. CREATE TABLE IF
+// NOT EXISTS does not alter existing databases, so new user policy columns
+// are added explicitly when missing.
+func migrate(database *sql.DB) error {
+	rows, err := database.Query(`PRAGMA table_info(users)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			name, ctype      string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if !cols["can_create_blogs"] {
+		if _, err := database.Exec(`ALTER TABLE users ADD COLUMN can_create_blogs INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !cols["max_blogs"] {
+		if _, err := database.Exec(`ALTER TABLE users ADD COLUMN max_blogs INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RebuildSearch regenerates the FTS index from the posts table.

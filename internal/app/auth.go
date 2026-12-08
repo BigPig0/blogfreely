@@ -389,14 +389,9 @@ func (a *App) sendVerification(user *model.User, lang string) error {
 }
 
 // createBlogForUser creates a blog with a unique alias and ActivityPub keys.
-// Regular accounts are limited to one blog; calling this again returns the
-// existing one instead of creating a duplicate.
+// It is used for the initial blog of a new account; extra publications go
+// through the blog area, which enforces the account's blog policy.
 func (a *App) createBlogForUser(user *model.User, title, description, lang string) (*model.Blog, error) {
-	if !user.IsAdmin() {
-		if existing, err := a.store.BlogsByOwner(user.ID); err == nil && len(existing) > 0 {
-			return existing[0], nil
-		}
-	}
 	baseAlias := strings.ToLower(strings.TrimSpace(user.Username))
 	if !aliasAvailable(baseAlias) {
 		baseAlias = fmt.Sprintf("user-%d", user.ID)
