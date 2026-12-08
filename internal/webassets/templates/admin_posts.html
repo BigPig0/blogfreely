@@ -1,14 +1,14 @@
-{{define "admin_posts"}}{{template "head" .}}
-{{template "adminbar" .}}
+{{define "admin_posts"}}{{template "head" .}}{{$base := .Base}}
+{{template "sidebar" .}}
 <div class="admin-head">
-  <h1>{{t "admin.posts"}}</h1>
-  <a class="btn" href="/admin/posts/new">{{t "nav.write"}}</a>
+  <h1>{{if .IsAdminArea}}{{t "admin.posts"}}{{else}}{{t "me.posts"}}{{end}}</h1>
+  <a class="btn" href="{{$base}}/posts/new">{{t "nav.write"}}</a>
 </div>
 {{template "flash" .}}
 <div class="filter-bar">
-  <a class="chip {{if eq .Query ""}}active{{end}}" href="/admin/posts">{{t "common.all"}}</a>
-  <a class="chip {{if eq .Query "published"}}active{{end}}" href="/admin/posts?status=published">{{t "common.published"}}</a>
-  <a class="chip {{if eq .Query "draft"}}active{{end}}" href="/admin/posts?status=draft">{{t "common.draft"}}</a>
+  <a class="chip {{if eq .Query ""}}active{{end}}" href="{{$base}}/posts">{{t "common.all"}}</a>
+  <a class="chip {{if eq .Query "published"}}active{{end}}" href="{{$base}}/posts?status=published">{{t "common.published"}}</a>
+  <a class="chip {{if eq .Query "draft"}}active{{end}}" href="{{$base}}/posts?status=draft">{{t "common.draft"}}</a>
 </div>
 <section class="panel">
   <table class="table">
@@ -17,15 +17,15 @@
     {{range .Posts}}
       <tr>
         <td>
-          <a href="/admin/posts/{{.ID}}/edit">{{.Title}}</a>
+          <a href="{{$base}}/posts/{{.ID}}/edit">{{.Title}}</a>
           <div class="small muted">/{{.BlogAlias}}/{{.Slug}}</div>
         </td>
         <td><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span>{{if .Pinned}} <span class="pill">pin</span>{{end}}</td>
         <td>{{date .UpdatedAt}}</td>
         <td class="row-actions">
-          <a class="btn btn-sm" href="/admin/posts/{{.ID}}/edit">{{t "common.edit"}}</a>
+          <a class="btn btn-sm" href="{{$base}}/posts/{{.ID}}/edit">{{t "common.edit"}}</a>
           {{if eq .Status "published"}}<a class="btn btn-sm btn-ghost" href="/{{.BlogAlias}}/{{.Slug}}" target="_blank" rel="noopener">↗</a>{{end}}
-          <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <form method="post" action="{{$base}}/posts/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
           </form>

@@ -1,0 +1,57 @@
+{{define "me_dashboard"}}{{template "head" .}}
+{{template "writebar" .}}
+<div class="admin-head">
+  <div>
+    <h1>{{t "me.dashboard"}}</h1>
+    <p class="muted">{{t "me.welcome"}}</p>
+  </div>
+  <a class="btn" href="/me/posts/new">{{t "nav.write"}}</a>
+</div>
+{{template "flash" .}}
+<div class="stat-grid">
+  <a class="stat-card" href="/me/posts"><span class="stat-num">{{index .Stats "posts"}}</span><span class="stat-label">{{t "me.posts"}}</span></a>
+  <a class="stat-card" href="/me/posts?status=published"><span class="stat-num">{{index .Stats "published"}}</span><span class="stat-label">{{t "common.published"}}</span></a>
+  <a class="stat-card" href="/me/comments"><span class="stat-num">{{index .Stats "comments"}}</span><span class="stat-label">{{t "me.comments_total"}}</span></a>
+  <a class="stat-card highlight" href="/me/comments?status=pending"><span class="stat-num">{{index .Stats "pending"}}</span><span class="stat-label">{{t "me.pending"}}</span></a>
+  <a class="stat-card" href="/me/blogs"><span class="stat-num">{{index .Stats "blogs"}}</span><span class="stat-label">{{t "me.blogs_total"}}</span></a>
+</div>
+<div class="admin-grid-2">
+  <section class="panel">
+    <div class="section-head"><h2>{{t "me.posts"}}</h2><a href="/me/posts">{{t "common.all"}} →</a></div>
+    <table class="table">
+      <thead><tr><th>{{t "common.title"}}</th><th>{{t "common.status"}}</th><th>{{t "common.date"}}</th></tr></thead>
+      <tbody>
+      {{range .Posts}}
+        <tr>
+          <td><a href="/me/posts/{{.ID}}/edit">{{.Title}}</a></td>
+          <td><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span></td>
+          <td>{{date .UpdatedAt}}</td>
+        </tr>
+      {{end}}
+      {{if not .Posts}}<tr><td colspan="3" class="muted">{{t "home.empty"}}</td></tr>{{end}}
+      </tbody>
+    </table>
+  </section>
+  <section class="panel">
+    <div class="section-head"><h2>{{t "me.comments"}}</h2><a href="/me/comments">{{t "common.all"}} →</a></div>
+    <div class="mini-comments">
+      {{range .Comments}}
+      <div class="mini-comment">
+        <div class="mini-comment-head"><strong>{{.AuthorName}}</strong><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span></div>
+        <p>{{excerpt .Content 90}}</p>
+        <a class="small" href="/{{.BlogAlias}}/{{.PostSlug}}#comment-{{.ID}}">{{.PostTitle}}</a>
+      </div>
+      {{end}}
+      {{if not .Comments}}<p class="muted">{{t "common.none"}}</p>{{end}}
+    </div>
+  </section>
+</div>
+<section class="panel">
+  <div class="section-head"><h2>{{t "me.blogs"}}</h2><a href="/me/blogs">{{t "common.edit"}} →</a></div>
+  <div class="tag-list">
+    {{range .Blogs}}<a class="chip" href="/{{.Alias}}/" target="_blank" rel="noopener">{{.Title}} ↗</a>{{end}}
+    {{if not .Blogs}}<span class="muted">{{t "common.none"}}</span>{{end}}
+  </div>
+</section>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

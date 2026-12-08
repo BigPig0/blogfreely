@@ -746,6 +746,50 @@ func (s *Store) CountComments(status string) (int, error) {
 	return n, err
 }
 
+// ListCommentsByAuthor lists comments left on posts written by authorID.
+func (s *Store) ListCommentsByAuthor(authorID int64, status string, offset, limit int) ([]*model.Comment, error) {
+	offset, limit = pageArgs(offset, limit)
+	where := "p.author_id=?"
+	args := []any{authorID}
+	if status != "" {
+		where += " AND c.status=?"
+		args = append(args, status)
+	}
+	args = append(args, limit, offset)
+	rows, err := s.DB.Query(`SELECT `+commentCols+`,p.title,p.slug,b.alias
+		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
+		WHERE `+where+` ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Comment
+	for rows.Next() {
+		var c model.Comment
+		err := rows.Scan(&c.ID, &c.PostID, &c.ParentID, &c.UserID, &c.AuthorName,
+			&c.AuthorEmail, &c.AuthorURL, &c.Content, &c.Status, &c.IP, &c.UserAgent,
+			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.BlogAlias)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
+// CountCommentsByAuthor counts comments left on posts written by authorID.
+func (s *Store) CountCommentsByAuthor(authorID int64, status string) (int, error) {
+	q := `SELECT COUNT(*) FROM comments c JOIN posts p ON p.id=c.post_id WHERE p.author_id=?`
+	args := []any{authorID}
+	if status != "" {
+		q += ` AND c.status=?`
+		args = append(args, status)
+	}
+	var n int
+	err := s.DB.QueryRow(q, args...).Scan(&n)
+	return n, err
+}
+
 func (s *Store) SetCommentStatus(id int64, status string) error {
 	_, err := s.DB.Exec(`UPDATE comments SET status=?, updated_at=? WHERE id=?`, status, nowRFC(), id)
 	return err

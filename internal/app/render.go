@@ -31,6 +31,8 @@ type Page struct {
 	Lang            string
 	User            *model.User
 	Blog            *model.Blog
+	Base            string
+	IsAdminArea     bool
 	CSRF            string
 	ThemeCSS        string
 	CustomCSS       template.CSS
@@ -223,6 +225,8 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	p.IsAdmin = p.User != nil && p.User.IsAdmin()
 	p.CSRF = csrfFrom(r)
 	p.Year = time.Now().Year()
+	p.Base = areaBase(r)
+	p.IsAdminArea = isAdminArea(r)
 	if p.Title == "" {
 		if p.Post != nil {
 			p.Title = p.Post.Title

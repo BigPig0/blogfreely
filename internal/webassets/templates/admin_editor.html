@@ -1,9 +1,9 @@
-{{define "admin_editor"}}{{template "head" .}}
-{{template "adminbar" .}}
+{{define "admin_editor"}}{{template "head" .}}{{$base := .Base}}
+{{template "sidebar" .}}
 {{if eq .Message "new"}}
-<form method="post" action="/admin/posts" class="editor-form" id="post-form">
+<form method="post" action="{{$base}}/posts" class="editor-form" id="post-form">
 {{else}}
-<form method="post" action="/admin/posts/{{.Post.ID}}" class="editor-form" id="post-form">
+<form method="post" action="{{$base}}/posts/{{.Post.ID}}" class="editor-form" id="post-form">
 {{end}}
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <div class="admin-head">

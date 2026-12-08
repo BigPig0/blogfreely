@@ -144,7 +144,7 @@ func hmacEqual(a, b string) bool {
 // ---------- admin ----------
 
 func (a *App) adminSubscribers(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.requireAdmin(w, r)
 	if u == nil {
 		return
 	}
@@ -172,7 +172,7 @@ func (a *App) adminSubscribers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminSubscribersCSV(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	subs, err := a.store.ListSubscribers("", 0, 5000)
@@ -191,7 +191,7 @@ func (a *App) adminSubscribersCSV(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminSubscriberConfirm(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -200,7 +200,7 @@ func (a *App) adminSubscriberConfirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminSubscriberDelete(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -209,7 +209,7 @@ func (a *App) adminSubscriberDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletters(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.requireAdmin(w, r)
 	if u == nil {
 		return
 	}
@@ -232,7 +232,7 @@ func (a *App) adminNewsletters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterNew(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.requireAdmin(w, r)
 	if u == nil {
 		return
 	}
@@ -244,7 +244,7 @@ func (a *App) adminNewsletterNew(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterCreate(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	subject := strings.TrimSpace(r.FormValue("subject"))
@@ -263,7 +263,7 @@ func (a *App) adminNewsletterCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterEdit(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.requireAdmin(w, r)
 	if u == nil {
 		return
 	}
@@ -281,7 +281,7 @@ func (a *App) adminNewsletterEdit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterUpdate(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -309,7 +309,7 @@ func (a *App) adminNewsletterUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterSend(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.requireAdmin(w, r)
 	if u == nil {
 		return
 	}
@@ -387,7 +387,7 @@ func (a *App) sendNewsletter(id int64, subject, htmlBody string, subs []*model.S
 func currentLangDefault(a *App) string { return a.defaultLang() }
 
 func (a *App) adminNewsletterDelete(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)

@@ -1,15 +1,15 @@
-{{define "admin_blogs"}}{{template "head" .}}
-{{template "adminbar" .}}
-<div class="admin-head"><h1>{{t "admin.blogs"}}</h1></div>
+{{define "admin_blogs"}}{{template "head" .}}{{$base := .Base}}
+{{template "sidebar" .}}
+<div class="admin-head"><h1>{{if .IsAdminArea}}{{t "admin.blogs"}}{{else}}{{t "me.blogs"}}{{end}}</h1></div>
 {{template "flash" .}}
 <section class="panel">
   <h2>{{t "common.create"}}</h2>
-  <form method="post" action="/admin/blogs" class="form-grid">
+  <form method="post" action="{{$base}}/blogs" class="form-grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>{{t "common.slug"}}<input type="text" name="alias" pattern="[A-Za-z0-9_-]{2,32}" required></label>
     <label>{{t "common.title"}}<input type="text" name="title" required maxlength="120"></label>
     <label>{{t "common.summary"}}<input type="text" name="description" maxlength="300"></label>
-    {{if .IsAdmin}}
+    {{if .IsAdminArea}}
     <label>{{t "admin.author"}}
       <select name="owner_id">
         {{range .Users}}<option value="{{.ID}}" {{if eq .ID $.User.ID}}selected{{end}}>{{.Username}}</option>{{end}}
@@ -22,7 +22,7 @@
 <div class="blog-admin-list">
 {{range .Blogs}}
   <section class="panel">
-    <form method="post" action="/admin/blogs/{{.ID}}" class="stack">
+    <form method="post" action="{{$base}}/blogs/{{.ID}}" class="stack">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <div class="section-head">
         <h2>/{{.Alias}}/</h2>

@@ -13,7 +13,7 @@
       </div>
     </div>
     <div class="blog-actions">
-      {{if .IsOwner}}<a class="btn" href="/admin/posts/new?blog={{.Blog.ID}}">{{t "nav.write"}}</a>{{end}}
+      {{if .IsOwner}}<a class="btn" href="/me/posts/new?blog={{.Blog.ID}}">{{t "nav.write"}}</a>{{end}}
       <a class="btn btn-ghost" href="/{{.Blog.Alias}}/archive">{{t "blog.archive"}}</a>
     </div>
   </section>

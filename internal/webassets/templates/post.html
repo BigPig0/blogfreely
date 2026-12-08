@@ -20,7 +20,7 @@
     </div>
     {{end}}
     <div class="article-foot">
-      {{if .IsOwner}}<a class="btn btn-sm" href="/admin/posts/{{.Post.ID}}/edit">{{t "common.edit"}}</a>{{end}}
+      {{if .IsOwner}}<a class="btn btn-sm" href="/me/posts/{{.Post.ID}}/edit">{{t "common.edit"}}</a>{{end}}
       <a class="btn btn-sm btn-ghost" href="/{{.Blog.Alias}}/">← {{.Blog.Title}}</a>
     </div>
   </article>

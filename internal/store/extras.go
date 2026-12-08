@@ -260,6 +260,33 @@ func (s *Store) ListMedia(offset, limit int) ([]*model.Media, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) ListMediaByUploader(uploaderID int64, offset, limit int) ([]*model.Media, error) {
+	offset, limit = pageArgs(offset, limit)
+	rows, err := s.DB.Query(`SELECT m.id,COALESCE(m.uploader_id,0),m.filename,m.path,m.mime,m.size,m.created_at,
+		COALESCE(NULLIF(u.display_name,''),u.username,'')
+		FROM media m LEFT JOIN users u ON u.id=m.uploader_id
+		WHERE m.uploader_id=? ORDER BY m.id DESC LIMIT ? OFFSET ?`, uploaderID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Media
+	for rows.Next() {
+		var m model.Media
+		if err := rows.Scan(&m.ID, &m.UploaderID, &m.Filename, &m.Path, &m.MIME, &m.Size, &m.CreatedAt, &m.Uploader); err != nil {
+			return nil, err
+		}
+		out = append(out, &m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountMediaByUploader(uploaderID int64) (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM media WHERE uploader_id=?`, uploaderID).Scan(&n)
+	return n, err
+}
+
 func (s *Store) DeleteMedia(id int64) (*model.Media, error) {
 	m, err := s.MediaByID(id)
 	if err != nil {

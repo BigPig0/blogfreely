@@ -9,6 +9,8 @@
     var btn = document.getElementById("preview-btn");
     var textarea = form.querySelector('textarea[name="content_md"]');
     var csrf = form.querySelector('input[name="csrf"]');
+    var formAction = form.getAttribute("action") || "";
+    var previewURL = formAction.indexOf("/admin") === 0 ? "/admin/preview" : "/me/preview";
 
     var preview = function () {
       if (!pane || !textarea) return;
@@ -17,7 +19,7 @@
       body.set("content_md", textarea.value);
       pane.hidden = false;
       pane.textContent = "…";
-      fetch("/admin/preview", {
+      fetch(previewURL, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": csrf ? csrf.value : "" },
         body: body.toString(),

@@ -1,9 +1,9 @@
-{{define "admin_media"}}{{template "head" .}}
-{{template "adminbar" .}}
-<div class="admin-head"><h1>{{t "admin.media"}}</h1></div>
+{{define "admin_media"}}{{template "head" .}}{{$base := .Base}}
+{{template "sidebar" .}}
+<div class="admin-head"><h1>{{if .IsAdminArea}}{{t "admin.media"}}{{else}}{{t "me.media"}}{{end}}</h1></div>
 {{template "flash" .}}
 <section class="panel">
-  <form method="post" action="/admin/upload" enctype="multipart/form-data" class="form-row">
+  <form method="post" action="{{$base}}/upload" enctype="multipart/form-data" class="form-row">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="file" name="file" accept="image/jpeg,image/png,image/gif,image/webp,image/svg+xml" required>
     <button class="btn" type="submit">{{t "admin.upload"}}</button>
@@ -19,7 +19,7 @@
       <div class="small muted">{{formatBytes .Size}} · {{.Uploader}}</div>
       <div class="media-actions">
         <button class="linklike copy-btn" type="button" data-copy="{{$.BaseURL}}/media/{{.Path}}">{{t "common.copy"}}</button>
-        <form method="post" action="/admin/media/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+        <form method="post" action="{{$base}}/media/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
         </form>

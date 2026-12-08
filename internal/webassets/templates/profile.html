@@ -1,5 +1,5 @@
-{{define "profile"}}{{template "head" .}}
-{{template "adminbar" .}}
+{{define "profile"}}{{template "head" .}}{{$base := .Base}}
+{{template "sidebar" .}}
 <div class="admin-head">
   <div>
     <h1>{{t "admin.profile"}}</h1>
@@ -10,7 +10,7 @@
 {{if not .User.EmailVerified}}
 <div class="panel">
   <h3>{{t "auth.verify_pending"}}</h3>
-  <form method="post" action="/admin/profile/verify" class="inline-form">
+  <form method="post" action="{{$base}}/profile/verify" class="inline-form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <button class="btn btn-sm" type="submit">{{t "auth.resend_verify"}}</button>
   </form>
@@ -26,7 +26,7 @@
 <div class="admin-grid-2">
   <section class="panel">
     <h2>{{t "admin.profile"}}</h2>
-    <form method="post" action="/admin/profile" class="stack">
+    <form method="post" action="{{$base}}/profile" class="stack">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <label>{{t "auth.display_name"}}<input type="text" name="display_name" value="{{.User.DisplayName}}" required maxlength="80"></label>
       <label>{{t "common.email"}}<input type="email" name="email" value="{{.User.Email}}" required></label>
@@ -41,7 +41,7 @@
   </section>
   <section class="panel">
     <h2>{{t "auth.change_password"}}</h2>
-    <form method="post" action="/admin/profile/password" class="stack">
+    <form method="post" action="{{$base}}/profile/password" class="stack">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <label>{{t "auth.current_password"}}<input type="password" name="current_password" required autocomplete="current-password"></label>
       <label>{{t "auth.new_password"}}<input type="password" name="new_password" minlength="8" required autocomplete="new-password"></label>
@@ -52,7 +52,7 @@
 </div>
 <section class="panel">
   <h2>{{t "auth.api_tokens"}}</h2>
-  <form method="post" action="/admin/profile/tokens" class="inline-form">
+  <form method="post" action="{{$base}}/profile/tokens" class="inline-form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="text" name="name" placeholder="{{t "auth.api_token_name"}}" required maxlength="60">
     <button class="btn" type="submit">{{t "common.create"}}</button>
@@ -65,7 +65,7 @@
         <td>{{.name}}</td>
         <td>{{date .created}}</td>
         <td>
-          <form method="post" action="/admin/profile/tokens/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <form method="post" action="{{$base}}/profile/tokens/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <input type="hidden" name="name" value="{{.name}}">
             <button class="linklike danger" type="submit">{{t "common.delete"}}</button>

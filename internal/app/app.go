@@ -100,6 +100,7 @@ func (a *App) Handler() http.Handler {
 	a.routes(mux)
 	var h http.Handler = mux
 	h = a.csrfMiddleware(h)
+	h = a.adminGate(h)
 	h = a.langMiddleware(h)
 	h = a.sessionMiddleware(h)
 	h = a.securityHeaders(h)
@@ -189,6 +190,33 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/profile/verify", a.adminResendVerification)
 	mux.HandleFunc("POST /admin/profile/tokens", a.adminTokenCreate)
 	mux.HandleFunc("POST /admin/profile/tokens/delete", a.adminTokenDelete)
+
+	// Member writing. These routes only ever touch the signed-in user's own
+	// posts, blogs, comments and media; site-wide management stays under /admin.
+	mux.HandleFunc("GET /me", a.meDashboard)
+	mux.HandleFunc("GET /me/posts", a.adminPosts)
+	mux.HandleFunc("GET /me/posts/new", a.adminPostNew)
+	mux.HandleFunc("POST /me/posts", a.adminPostCreate)
+	mux.HandleFunc("GET /me/posts/{id}/edit", a.adminPostEdit)
+	mux.HandleFunc("POST /me/posts/{id}", a.adminPostUpdate)
+	mux.HandleFunc("POST /me/posts/{id}/delete", a.adminPostDelete)
+	mux.HandleFunc("POST /me/preview", a.adminPreview)
+	mux.HandleFunc("GET /me/comments", a.adminComments)
+	mux.HandleFunc("POST /me/comments/{id}/status", a.adminCommentStatus)
+	mux.HandleFunc("POST /me/comments/{id}/delete", a.adminCommentDelete)
+	mux.HandleFunc("POST /me/comments/{id}/reply", a.adminCommentReply)
+	mux.HandleFunc("GET /me/blogs", a.adminBlogs)
+	mux.HandleFunc("POST /me/blogs", a.adminBlogCreate)
+	mux.HandleFunc("POST /me/blogs/{id}", a.adminBlogUpdate)
+	mux.HandleFunc("GET /me/media", a.adminMedia)
+	mux.HandleFunc("POST /me/upload", a.adminUpload)
+	mux.HandleFunc("POST /me/media/{id}/delete", a.adminMediaDelete)
+	mux.HandleFunc("GET /me/profile", a.adminProfile)
+	mux.HandleFunc("POST /me/profile", a.adminProfileSave)
+	mux.HandleFunc("POST /me/profile/password", a.adminPasswordChange)
+	mux.HandleFunc("POST /me/profile/verify", a.adminResendVerification)
+	mux.HandleFunc("POST /me/profile/tokens", a.adminTokenCreate)
+	mux.HandleFunc("POST /me/profile/tokens/delete", a.adminTokenDelete)
 
 	// JSON API.
 	mux.HandleFunc("GET /api/v1/me", a.apiMe)
@@ -410,7 +438,7 @@ func pageParam(r *http.Request) int {
 
 func sanitizeNext(next string) string {
 	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
-		return "/admin"
+		return ""
 	}
 	return next
 }

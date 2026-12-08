@@ -20,7 +20,7 @@ import (
 var themeNames = []string{"default", "paper", "dark", "mono", "painkiller"}
 
 func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.requireAdmin(w, r)
 	if u == nil {
 		return
 	}
@@ -44,6 +44,30 @@ func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (a *App) meDashboard(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	blogs, _ := a.store.BlogsByOwner(u.ID)
+	stats := map[string]int{}
+	stats["posts"], _ = a.store.CountPosts(0, "", u.ID)
+	stats["published"], _ = a.store.CountPosts(0, "published", u.ID)
+	stats["comments"], _ = a.store.CountCommentsByAuthor(u.ID, "")
+	stats["pending"], _ = a.store.CountCommentsByAuthor(u.ID, "pending")
+	stats["blogs"] = len(blogs)
+	posts, _ := a.store.ListPosts(0, "", u.ID, 0, 5)
+	comments, _ := a.store.ListCommentsByAuthor(u.ID, "", 0, 5)
+	a.render(w, r, 200, "me_dashboard", &Page{
+		Title:    a.i18n.T(currentLang(r), "me.dashboard"),
+		User:     u,
+		Blogs:    blogs,
+		Stats:    stats,
+		Posts:    posts,
+		Comments: comments,
+	})
+}
+
 func (a *App) blogsFor(u *model.User) []*model.Blog {
 	if u.IsAdmin() {
 		all, _ := a.store.ListBlogs()
@@ -53,8 +77,26 @@ func (a *App) blogsFor(u *model.User) []*model.Blog {
 	return all
 }
 
+// blogsForArea returns every blog in the site admin area and only the
+// member's own blogs in the writing area.
+func (a *App) blogsForArea(u *model.User, adminArea bool) []*model.Blog {
+	if adminArea && u.IsAdmin() {
+		all, _ := a.store.ListBlogs()
+		return all
+	}
+	all, _ := a.store.BlogsByOwner(u.ID)
+	return all
+}
+
 func (a *App) canManageBlog(u *model.User, b *model.Blog) bool {
 	return u != nil && b != nil && (u.IsAdmin() || b.OwnerID == u.ID)
+}
+
+func (a *App) canManageBlogArea(u *model.User, b *model.Blog, adminArea bool) bool {
+	if adminArea {
+		return a.canManageBlog(u, b)
+	}
+	return u != nil && b != nil && b.OwnerID == u.ID
 }
 
 func (a *App) canEditPost(u *model.User, p *model.Post) bool {
@@ -68,18 +110,33 @@ func (a *App) canEditPost(u *model.User, p *model.Post) bool {
 	return err == nil && b.OwnerID == u.ID
 }
 
+func (a *App) canEditPostArea(u *model.User, p *model.Post, adminArea bool) bool {
+	if adminArea {
+		return a.canEditPost(u, p)
+	}
+	if u == nil || p == nil {
+		return false
+	}
+	if p.AuthorID == u.ID {
+		return true
+	}
+	b, err := a.store.BlogByID(p.BlogID)
+	return err == nil && b.OwnerID == u.ID
+}
+
 func (a *App) adminPosts(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	page := pageParam(r)
 	status := r.URL.Query().Get("status")
 	if status != "draft" && status != "published" {
 		status = ""
 	}
 	authorID := int64(0)
-	if !u.IsAdmin() {
+	if !adminArea {
 		authorID = u.ID
 	}
 	const per = 30
@@ -99,17 +156,18 @@ func (a *App) adminPosts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminPostNew(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
-	blogs := a.blogsFor(u)
+	adminArea := isAdminArea(r)
+	blogs := a.blogsForArea(u, adminArea)
 	if len(blogs) == 0 {
 		if _, err := a.createBlogForUser(u, u.Username, "", currentLang(r)); err != nil {
 			a.renderError(w, r, 500, "error.server")
 			return
 		}
-		blogs = a.blogsFor(u)
+		blogs = a.blogsForArea(u, adminArea)
 	}
 	selected := int64(0)
 	if len(blogs) > 0 {
@@ -192,13 +250,14 @@ func (a *App) uniqueSlug(blogID int64, base string, excludeID int64) string {
 }
 
 func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	title, slug, summary, content, status, tags, pinned, blogID := postForm(r)
 	blog, err := a.store.BlogByID(blogID)
-	if err != nil || !a.canManageBlog(u, blog) {
+	if err != nil || !a.canManageBlogArea(u, blog, adminArea) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -207,7 +266,8 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 		"status": status, "tags": tags, "blog_id": strconv.FormatInt(blogID, 10)}
 	if title == "" {
 		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
-			Blogs: a.blogsFor(u), Blog: blog, Form: form, Errors: []string{a.i18n.T(lang, "error.required")}})
+			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form,
+			Errors: []string{a.i18n.T(lang, "error.required")}})
 		return
 	}
 	if slug == "" {
@@ -236,26 +296,27 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 	if p.Status == "published" {
 		a.onPostPublished(p, blog, true)
 	}
-	http.Redirect(w, r, "/admin/posts?ok=admin.saved", http.StatusSeeOther)
+	areaRedirect(w, r, "/posts?ok=admin.saved")
 }
 
 func (a *App) adminPostEdit(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	p, err := a.store.PostByID(id)
 	if err != nil {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !a.canEditPost(u, p) {
+	if !a.canEditPostArea(u, p, adminArea) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
 	tags, _ := a.store.TagsForPost(p.ID)
-	blogs := a.blogsFor(u)
+	blogs := a.blogsForArea(u, adminArea)
 	a.render(w, r, 200, "admin_editor", &Page{
 		Title: a.i18n.T(currentLang(r), "admin.edit_post"),
 		User:  u,
@@ -271,30 +332,32 @@ func (a *App) adminPostEdit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	p, err := a.store.PostByID(id)
 	if err != nil {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !a.canEditPost(u, p) {
+	if !a.canEditPostArea(u, p, adminArea) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
 	title, slug, summary, content, status, tags, pinned, blogID := postForm(r)
 	blog, err := a.store.BlogByID(blogID)
-	if err != nil || !a.canManageBlog(u, blog) {
+	if err != nil || !a.canManageBlogArea(u, blog, adminArea) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
 	lang := currentLang(r)
 	if title == "" {
 		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.edit_post"), User: u,
-			Post: p, Blog: blog, Blogs: a.blogsFor(u), Form: map[string]string{"title": title, "content_md": content},
+			Post: p, Blog: blog, Blogs: a.blogsForArea(u, adminArea),
+			Form:   map[string]string{"title": title, "content_md": content},
 			Errors: []string{a.i18n.T(lang, "error.required")}})
 		return
 	}
@@ -326,21 +389,22 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	if p.Status == "published" {
 		a.onPostPublished(p, blog, !wasPublished)
 	}
-	http.Redirect(w, r, "/admin/posts?ok=admin.saved", http.StatusSeeOther)
+	areaRedirect(w, r, "/posts?ok=admin.saved")
 }
 
 func (a *App) adminPostDelete(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	p, err := a.store.PostByID(id)
 	if err != nil {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !a.canEditPost(u, p) {
+	if !a.canEditPostArea(u, p, adminArea) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -350,11 +414,11 @@ func (a *App) adminPostDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = a.store.DeletePost(id)
-	http.Redirect(w, r, "/admin/posts?ok=admin.deleted", http.StatusSeeOther)
+	areaRedirect(w, r, "/posts?ok=admin.deleted")
 }
 
 func (a *App) adminPreview(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.areaUser(w, r) == nil {
 		return
 	}
 	html, _ := a.md.Render(r.FormValue("content_md"))
@@ -469,13 +533,14 @@ func (a *App) adminUserUpdate(w http.ResponseWriter, r *http.Request) {
 // ---------- blogs ----------
 
 func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
-	blogs := a.blogsFor(u)
+	adminArea := isAdminArea(r)
+	blogs := a.blogsForArea(u, adminArea)
 	var users []*model.User
-	if u.IsAdmin() {
+	if adminArea && u.IsAdmin() {
 		users, _ = a.store.ListUsers()
 	}
 	a.render(w, r, 200, "admin_blogs", &Page{
@@ -487,29 +552,30 @@ func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	ownerID := u.ID
-	if u.IsAdmin() {
+	if adminArea && u.IsAdmin() {
 		if v, err := strconv.ParseInt(r.FormValue("owner_id"), 10, 64); err == nil && v > 0 {
 			ownerID = v
 		}
 	}
 	owner, err := a.store.UserByID(ownerID)
 	if err != nil {
-		http.Redirect(w, r, "/admin/blogs?err=error.bad_request", http.StatusSeeOther)
+		areaRedirect(w, r, "/blogs?err=error.bad_request")
 		return
 	}
 	alias := strings.ToLower(strings.TrimSpace(r.FormValue("alias")))
 	title := strings.TrimSpace(r.FormValue("title"))
 	if !aliasAvailable(alias) || title == "" {
-		http.Redirect(w, r, "/admin/blogs?err=error.bad_request", http.StatusSeeOther)
+		areaRedirect(w, r, "/blogs?err=error.bad_request")
 		return
 	}
 	if _, err := a.store.BlogByAlias(alias); err == nil {
-		http.Redirect(w, r, "/admin/blogs?err=error.slug_taken", http.StatusSeeOther)
+		areaRedirect(w, r, "/blogs?err=error.slug_taken")
 		return
 	}
 	b := &model.Blog{OwnerID: owner.ID, Alias: alias, Title: title,
@@ -522,30 +588,31 @@ func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, err := a.store.CreateBlog(b); err != nil {
-		http.Redirect(w, r, "/admin/blogs?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/blogs?err=error.server")
 		return
 	}
-	http.Redirect(w, r, "/admin/blogs?ok=admin.saved", http.StatusSeeOther)
+	areaRedirect(w, r, "/blogs?ok=admin.saved")
 }
 
 func (a *App) adminBlogUpdate(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	b, err := a.store.BlogByID(id)
 	if err != nil {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !a.canManageBlog(u, b) {
+	if !a.canManageBlogArea(u, b, adminArea) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
-		http.Redirect(w, r, "/admin/blogs?err=error.required", http.StatusSeeOther)
+		areaRedirect(w, r, "/blogs?err=error.required")
 		return
 	}
 	b.Title = title
@@ -564,27 +631,38 @@ func (a *App) adminBlogUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := a.store.UpdateBlog(b); err != nil {
-		http.Redirect(w, r, "/admin/blogs?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/blogs?err=error.server")
 		return
 	}
-	http.Redirect(w, r, "/admin/blogs?ok=admin.saved", http.StatusSeeOther)
+	areaRedirect(w, r, "/blogs?ok=admin.saved")
 }
 
 // ---------- media ----------
 
 func (a *App) adminMedia(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	page := pageParam(r)
 	const per = 40
-	media, err := a.store.ListMedia((page-1)*per, per)
+	var (
+		media []*model.Media
+		total int
+		err   error
+	)
+	if adminArea {
+		media, err = a.store.ListMedia((page-1)*per, per)
+		total, _ = a.store.CountAll("media")
+	} else {
+		media, err = a.store.ListMediaByUploader(u.ID, (page-1)*per, per)
+		total, _ = a.store.CountMediaByUploader(u.ID)
+	}
 	if err != nil {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
-	total, _ := a.store.CountAll("media")
 	a.render(w, r, 200, "admin_media", &Page{
 		Title:      a.i18n.T(currentLang(r), "admin.media"),
 		User:       u,
@@ -594,7 +672,7 @@ func (a *App) adminMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminUpload(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
@@ -675,7 +753,7 @@ func (a *App) adminUpload(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	http.Redirect(w, r, "/admin/media?ok=admin.saved", http.StatusSeeOther)
+	areaRedirect(w, r, "/media?ok=admin.saved")
 }
 
 func (a *App) uploadError(w http.ResponseWriter, r *http.Request, key string) {
@@ -683,30 +761,31 @@ func (a *App) uploadError(w http.ResponseWriter, r *http.Request, key string) {
 		a.apiError(w, 400, a.i18n.T(currentLang(r), key))
 		return
 	}
-	http.Redirect(w, r, "/admin/media?err="+key, http.StatusSeeOther)
+	areaRedirect(w, r, "/media?err="+key)
 }
 
 func (a *App) adminMediaDelete(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
+	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	m, err := a.store.MediaByID(id)
 	if err != nil {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !u.IsAdmin() && m.UploaderID != u.ID {
+	if !adminArea && m.UploaderID != u.ID {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
 	if _, err := a.store.DeleteMedia(id); err != nil {
-		http.Redirect(w, r, "/admin/media?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/media?err=error.server")
 		return
 	}
 	_ = os.Remove(filepath.Join(a.cfg.MediaDir(), filepath.FromSlash(m.Path)))
-	http.Redirect(w, r, "/admin/media?ok=admin.deleted", http.StatusSeeOther)
+	areaRedirect(w, r, "/media?ok=admin.deleted")
 }
 
 // ---------- settings ----------

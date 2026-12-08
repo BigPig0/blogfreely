@@ -249,6 +249,58 @@ func (a *App) requireAdmin(w http.ResponseWriter, r *http.Request) *model.User {
 	return u
 }
 
+// adminGate keeps the site administration area (/admin) out of reach for
+// ordinary accounts. Signed-out visitors still go through requireUser so they
+// are sent to the login page with the right return URL.
+func (a *App) adminGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAdminPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if u := currentUser(r); u != nil && !u.IsAdmin() {
+			http.Redirect(w, r, "/me", http.StatusSeeOther)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAdminPath(path string) bool {
+	return path == "/admin" || strings.HasPrefix(path, "/admin/")
+}
+
+func isAdminArea(r *http.Request) bool {
+	return isAdminPath(r.URL.Path)
+}
+
+func areaBase(r *http.Request) string {
+	if isAdminArea(r) {
+		return "/admin"
+	}
+	return "/me"
+}
+
+// areaUser authorizes shared handlers according to the area they were mounted
+// under: /admin requires an administrator, /me requires any signed-in member.
+func (a *App) areaUser(w http.ResponseWriter, r *http.Request) *model.User {
+	if isAdminArea(r) {
+		return a.requireAdmin(w, r)
+	}
+	return a.requireUser(w, r)
+}
+
+func areaRedirect(w http.ResponseWriter, r *http.Request, path string) {
+	http.Redirect(w, r, areaBase(r)+path, http.StatusSeeOther)
+}
+
+func homeFor(u *model.User) string {
+	if u != nil && u.IsAdmin() {
+		return "/admin"
+	}
+	return "/me"
+}
+
 // apiUser authenticates via session or a personal API token.
 func (a *App) apiUser(r *http.Request) *model.User {
 	if u := currentUser(r); u != nil {

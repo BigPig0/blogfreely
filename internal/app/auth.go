@@ -109,8 +109,8 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) != nil {
-		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	if u := currentUser(r); u != nil {
+		http.Redirect(w, r, homeFor(u), http.StatusSeeOther)
 		return
 	}
 	a.render(w, r, 200, "login", &Page{Title: a.i18n.T(currentLang(r), "auth.login"),
@@ -148,12 +148,15 @@ func (a *App) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limits.Reset("login:" + ip)
+	if next == "" {
+		next = homeFor(user)
+	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (a *App) registerPage(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) != nil {
-		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	if u := currentUser(r); u != nil {
+		http.Redirect(w, r, homeFor(u), http.StatusSeeOther)
 		return
 	}
 	if !a.store.BoolSetting("registration_open", a.cfg.RegistrationOpen) {
@@ -236,13 +239,13 @@ func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
 	if a.mail.Enabled() {
 		if err := a.sendVerification(user, lang); err != nil {
 			a.log.Warn("send verification", "username", username, "err", err)
-			http.Redirect(w, r, "/admin?err=auth.verify_failed", http.StatusSeeOther)
+			http.Redirect(w, r, "/me?err=auth.verify_failed", http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/admin?ok=auth.registration_verify_sent", http.StatusSeeOther)
+		http.Redirect(w, r, "/me?ok=auth.registration_verify_sent", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/admin?ok=auth.registration_success", http.StatusSeeOther)
+	http.Redirect(w, r, "/me?ok=auth.registration_success", http.StatusSeeOther)
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
@@ -403,7 +406,7 @@ func (a *App) createBlogForUser(user *model.User, title, description, lang strin
 // ---------- profile ----------
 
 func (a *App) adminProfile(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
@@ -416,7 +419,7 @@ func (a *App) adminProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
@@ -424,16 +427,16 @@ func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
 	lang := i18n.Normalize(r.FormValue("language"))
 	if display == "" || !validEmail(email) {
-		http.Redirect(w, r, "/admin/profile?err=error.bad_request", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.bad_request")
 		return
 	}
 	emailChanged := !strings.EqualFold(u.Email, email)
 	if err := a.store.UpdateUserProfile(u.ID, display, email, lang); err != nil {
 		if db.IsUnique(err) {
-			http.Redirect(w, r, "/admin/profile?err=auth.email_taken", http.StatusSeeOther)
+			areaRedirect(w, r, "/profile?err=auth.email_taken")
 			return
 		}
-		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
 	a.setCookie(w, langCookie, lang, 365*24*60*60)
@@ -441,42 +444,42 @@ func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
 		u.Email = email
 		if err := a.sendVerification(u, lang); err != nil {
 			a.log.Warn("send verification after email change", "user", u.ID, "err", err)
-			http.Redirect(w, r, "/admin/profile?err=auth.verify_failed", http.StatusSeeOther)
+			areaRedirect(w, r, "/profile?err=auth.verify_failed")
 			return
 		}
-		http.Redirect(w, r, "/admin/profile?ok=auth.verify_sent", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?ok=auth.verify_sent")
 		return
 	}
-	http.Redirect(w, r, "/admin/profile?ok=auth.profile_saved", http.StatusSeeOther)
+	areaRedirect(w, r, "/profile?ok=auth.profile_saved")
 }
 
 func (a *App) adminResendVerification(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
 	if u.EmailVerified {
-		http.Redirect(w, r, "/admin/profile?ok=auth.verify_success", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?ok=auth.verify_success")
 		return
 	}
 	if !a.mail.Enabled() {
-		http.Redirect(w, r, "/admin/profile?err=error.mail_disabled", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.mail_disabled")
 		return
 	}
 	if !a.limits.Allow(fmt.Sprintf("verify:%d", u.ID), 3, time.Hour) {
-		http.Redirect(w, r, "/admin/profile?err=error.rate_limited", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.rate_limited")
 		return
 	}
 	if err := a.sendVerification(u, currentLang(r)); err != nil {
 		a.log.Warn("resend verification", "user", u.ID, "err", err)
-		http.Redirect(w, r, "/admin/profile?err=auth.verify_failed", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=auth.verify_failed")
 		return
 	}
-	http.Redirect(w, r, "/admin/profile?ok=auth.verify_sent", http.StatusSeeOther)
+	areaRedirect(w, r, "/profile?ok=auth.verify_sent")
 }
 
 func (a *App) adminPasswordChange(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
@@ -484,20 +487,20 @@ func (a *App) adminPasswordChange(w http.ResponseWriter, r *http.Request) {
 	next := r.FormValue("new_password")
 	confirm := r.FormValue("new_password_confirm")
 	if !security.VerifyPassword(u.PasswordHash, current) {
-		http.Redirect(w, r, "/admin/profile?err=auth.invalid_credentials", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=auth.invalid_credentials")
 		return
 	}
 	if next != confirm || len(next) < 8 {
-		http.Redirect(w, r, "/admin/profile?err=auth.password_mismatch", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=auth.password_mismatch")
 		return
 	}
 	hash, err := security.HashPassword(next)
 	if err != nil {
-		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
 	if err := a.store.SetPassword(u.ID, hash); err != nil {
-		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
 	_ = a.store.DeleteUserSessions(u.ID)
@@ -505,26 +508,26 @@ func (a *App) adminPasswordChange(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/admin/profile?ok=auth.password_changed", http.StatusSeeOther)
+	areaRedirect(w, r, "/profile?ok=auth.password_changed")
 }
 
 func (a *App) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == "" {
-		http.Redirect(w, r, "/admin/profile?err=error.required", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.required")
 		return
 	}
 	token, err := security.RandomToken(32)
 	if err != nil {
-		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
 	if err := a.store.CreateAPIToken(u.ID, name, security.TokenHash(token)); err != nil {
-		http.Redirect(w, r, "/admin/profile?err=error.server", http.StatusSeeOther)
+		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
 	tokens, _ := a.store.ListAPITokens(u.ID)
@@ -537,11 +540,11 @@ func (a *App) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminTokenDelete(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
+	u := a.areaUser(w, r)
 	if u == nil {
 		return
 	}
 	name := strings.TrimSpace(r.FormValue("name"))
 	_ = a.store.DeleteAPIToken(u.ID, name)
-	http.Redirect(w, r, "/admin/profile?ok=admin.deleted", http.StatusSeeOther)
+	areaRedirect(w, r, "/profile?ok=admin.deleted")
 }
