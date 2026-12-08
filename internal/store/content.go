@@ -14,14 +14,15 @@ import (
 const blogCols = `b.id,b.owner_id,b.alias,b.title,b.description,b.theme,b.custom_css,b.language,
 	b.ap_enabled,b.ap_private_key,b.ap_public_key,b.created_at,b.updated_at,
 	COALESCE(NULLIF(u.display_name,''),u.username),u.email,
-	(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published')`
+	(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published'),
+	(SELECT COUNT(*) FROM blog_follows f WHERE f.blog_id=b.id)`
 
 func scanBlog(sc scanner) (*model.Blog, error) {
 	var b model.Blog
 	var ap int
 	err := sc.Scan(&b.ID, &b.OwnerID, &b.Alias, &b.Title, &b.Description, &b.Theme,
 		&b.CustomCSS, &b.Language, &ap, &b.APPrivateKey, &b.APPublicKey,
-		&b.CreatedAt, &b.UpdatedAt, &b.OwnerName, &b.OwnerEmail, &b.PostCount)
+		&b.CreatedAt, &b.UpdatedAt, &b.OwnerName, &b.OwnerEmail, &b.PostCount, &b.Followers)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +280,110 @@ func (s *Store) CountPosts(blogID int64, status string, authorID int64) (int, er
 	}
 	var n int
 	err := s.DB.QueryRow(`SELECT COUNT(*) FROM posts WHERE `+cond, args...).Scan(&n)
+	return n, err
+}
+
+func (s *Store) CountBlogs() (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM blogs`).Scan(&n)
+	return n, err
+}
+
+// HotPosts returns published posts with the most approved comments, newest
+// first as a tie-breaker. It powers the "trending" section on the home page.
+func (s *Store) HotPosts(limit int) ([]*model.Post, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 6
+	}
+	rows, err := s.DB.Query(`SELECT `+postCols+postFrom+`
+		WHERE p.status='published'
+		ORDER BY (SELECT COUNT(*) FROM comments c WHERE c.post_id=p.id AND c.status='approved') DESC,
+			COALESCE(NULLIF(p.published_at,''),p.created_at) DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RandomPosts returns a random sample of published posts.
+func (s *Store) RandomPosts(limit int) ([]*model.Post, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 6
+	}
+	rows, err := s.DB.Query(`SELECT `+postCols+postFrom+`
+		WHERE p.status='published' ORDER BY RANDOM() LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListFollowedPosts returns the newest posts from blogs the user follows.
+func (s *Store) ListFollowedPosts(userID int64, offset, limit int) ([]*model.Post, error) {
+	offset, limit = pageArgs(offset, limit)
+	rows, err := s.DB.Query(`SELECT `+postCols+postFrom+`
+		JOIN blog_follows bf ON bf.blog_id=p.blog_id AND bf.user_id=?
+		WHERE p.status='published'
+		ORDER BY COALESCE(NULLIF(p.published_at,''),p.created_at) DESC LIMIT ? OFFSET ?`,
+		userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CountFollowedPosts counts posts from blogs the user follows.
+func (s *Store) CountFollowedPosts(userID int64) (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM posts p
+		JOIN blog_follows bf ON bf.blog_id=p.blog_id AND bf.user_id=?
+		WHERE p.status='published'`, userID).Scan(&n)
 	return n, err
 }
 

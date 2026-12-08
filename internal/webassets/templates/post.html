@@ -21,6 +21,21 @@
     {{end}}
     <div class="article-foot">
       {{if .IsOwner}}<a class="btn btn-sm" href="/me/posts/{{.Post.ID}}/edit">{{t "common.edit"}}</a>{{end}}
+      {{if and .User (ne .User.ID .Blog.OwnerID)}}
+        {{if .IsFollowing}}
+        <form method="post" action="/unfollow/{{.Blog.ID}}" class="inline-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="next" value="/{{.Blog.Alias}}/{{.Post.Slug}}">
+          <button class="btn btn-sm btn-ghost" type="submit">{{t "home.following_btn"}}</button>
+        </form>
+        {{else}}
+        <form method="post" action="/follow/{{.Blog.ID}}" class="inline-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="next" value="/{{.Blog.Alias}}/{{.Post.Slug}}">
+          <button class="btn btn-sm" type="submit">+ {{t "home.follow"}}</button>
+        </form>
+        {{end}}
+      {{end}}
       <a class="btn btn-sm btn-ghost" href="/{{.Blog.Alias}}/">← {{.Blog.Title}}</a>
     </div>
   </article>

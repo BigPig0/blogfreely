@@ -17,30 +17,50 @@ func (a *App) home(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	page := pageParam(r)
-	posts, err := a.store.ListPosts(0, "published", 0, (page-1)*postsPerPage, postsPerPage)
+	u := currentUser(r)
+	latest, err := a.store.ListPosts(0, "published", 0, 0, 8)
 	if err != nil {
 		a.log.Error("home posts", "err", err)
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
-	total, _ := a.store.CountPosts(0, "published", 0)
-	tags, _ := a.store.ListTags(20)
+	hot, _ := a.store.HotPosts(3)
+	random, _ := a.store.RandomPosts(6)
+	popular, _ := a.store.ListPopularBlogs(6)
+	tags, _ := a.store.ListTags(16)
+
 	stats := map[string]int{}
 	stats["posts"], _ = a.store.CountPosts(0, "published", 0)
+	stats["blogs"], _ = a.store.CountBlogs()
 	stats["users"], _ = a.store.CountUsers()
 	stats["comments"], _ = a.store.CountComments("approved")
-	if t, err := a.store.CountSubscribers("confirmed"); err == nil {
-		stats["subscribers"] = t
+
+	p := &Page{
+		Title:        a.siteName(),
+		Description:  a.siteDescription(),
+		Posts:        latest,
+		HotPosts:     hot,
+		RandomPosts:  random,
+		PopularBlogs: popular,
+		Tags:         tags,
+		Stats:        stats,
 	}
-	a.render(w, r, 200, "home", &Page{
-		Title:       a.siteName(),
-		Description: a.siteDescription(),
-		Posts:       posts,
-		Tags:        tags,
-		Stats:       stats,
-		Pagination:  paginate(r, total, postsPerPage, page),
-	})
+
+	if u != nil {
+		p.FollowedPosts, _ = a.store.ListFollowedPosts(u.ID, 0, 4)
+		p.FollowedBlogs, _ = a.store.ListFollowedBlogs(u.ID)
+		ids, _ := a.store.FollowedBlogIDs(u.ID)
+		p.Following = make(map[int64]bool, len(ids))
+		for _, id := range ids {
+			p.Following[id] = true
+		}
+		// Signed-in readers see the site with the theme configured for their
+		// own blog, so the home page matches their writing space.
+		if blogs, err := a.store.BlogsByOwner(u.ID); err == nil && len(blogs) > 0 {
+			p.Theme = blogs[0].Theme
+		}
+	}
+	a.render(w, r, 200, "home", p)
 }
 
 func (a *App) blogDispatch(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +108,10 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 	total, _ := a.store.CountPosts(blog.ID, "published", 0)
 	followers, _ := a.store.CountFollowers(blog.ID)
 	u := currentUser(r)
+	isFollowing := false
+	if u != nil && u.ID != blog.OwnerID {
+		isFollowing, _ = a.store.IsFollowing(u.ID, blog.ID)
+	}
 	title := blog.Title
 	if !strings.EqualFold(title, a.siteName()) {
 		title += " — " + a.siteName()
@@ -101,6 +125,7 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 		Followers:   followers,
 		Handle:      "@" + blog.Alias + "@" + a.host,
 		IsOwner:     u != nil && (u.IsAdmin() || u.ID == blog.OwnerID),
+		IsFollowing: isFollowing,
 	})
 }
 
@@ -127,6 +152,10 @@ func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
+	isFollowing := false
+	if u != nil && u.ID != blog.OwnerID {
+		isFollowing, _ = a.store.IsFollowing(u.ID, blog.ID)
+	}
 	tags, _ := a.store.TagsForPost(post.ID)
 	post.Tags = tags
 	comments, err := a.store.ApprovedCommentsForPost(post.ID)
@@ -150,6 +179,7 @@ func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
 		GuestComments: a.store.BoolSetting("comments_guest", false),
 		ParentID:      parentID,
 		IsOwner:       isOwner,
+		IsFollowing:   isFollowing,
 	})
 }
 

@@ -298,6 +298,88 @@ func (s *Store) DeleteMedia(id int64) (*model.Media, error) {
 	return m, nil
 }
 
+// ---------- follows ----------
+
+// FollowBlog subscribes a user to a blog's new posts.
+func (s *Store) FollowBlog(userID, blogID int64) error {
+	_, err := s.DB.Exec(`INSERT OR IGNORE INTO blog_follows(user_id,blog_id,created_at)
+		VALUES(?,?,?)`, userID, blogID, nowRFC())
+	return err
+}
+
+func (s *Store) UnfollowBlog(userID, blogID int64) error {
+	_, err := s.DB.Exec(`DELETE FROM blog_follows WHERE user_id=? AND blog_id=?`, userID, blogID)
+	return err
+}
+
+func (s *Store) IsFollowing(userID, blogID int64) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM blog_follows WHERE user_id=? AND blog_id=?`,
+		userID, blogID).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) FollowedBlogIDs(userID int64) ([]int64, error) {
+	rows, err := s.DB.Query(`SELECT blog_id FROM blog_follows WHERE user_id=? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListFollowedBlogs returns the blogs a user follows, newest follow first.
+func (s *Store) ListFollowedBlogs(userID int64) ([]*model.Blog, error) {
+	rows, err := s.DB.Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
+		JOIN blog_follows f ON f.blog_id=b.id WHERE f.user_id=? ORDER BY f.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Blog
+	for rows.Next() {
+		b, err := scanBlog(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// ListPopularBlogs ranks blogs by local followers, then published posts.
+func (s *Store) ListPopularBlogs(limit int) ([]*model.Blog, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 6
+	}
+	rows, err := s.DB.Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
+		WHERE EXISTS (SELECT 1 FROM posts p WHERE p.blog_id=b.id AND p.status='published')
+		ORDER BY (SELECT COUNT(*) FROM blog_follows f WHERE f.blog_id=b.id) DESC,
+			(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published') DESC,
+			b.id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Blog
+	for rows.Next() {
+		b, err := scanBlog(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // ---------- ActivityPub ----------
 
 func (s *Store) SaveFollower(f *model.Follower) error {

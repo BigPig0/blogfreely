@@ -124,6 +124,8 @@ func (a *App) routes(mux *http.ServeMux) {
 
 	// Public pages.
 	mux.HandleFunc("GET /", a.home)
+	mux.HandleFunc("POST /follow/{id}", a.followBlog)
+	mux.HandleFunc("POST /unfollow/{id}", a.unfollowBlog)
 	mux.HandleFunc("GET /archive", a.archive)
 	mux.HandleFunc("GET /tags/{slug}", a.tagPage)
 	mux.HandleFunc("GET /search", a.searchPage)

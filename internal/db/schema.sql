@@ -166,6 +166,14 @@ CREATE TABLE IF NOT EXISTS media (
 );
 CREATE INDEX IF NOT EXISTS media_created ON media(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS blog_follows (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    blog_id    INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, blog_id)
+);
+CREATE INDEX IF NOT EXISTS blog_follows_blog ON blog_follows(blog_id);
+
 CREATE TABLE IF NOT EXISTS ap_followers (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     blog_id      INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,

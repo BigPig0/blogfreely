@@ -62,6 +62,13 @@ type Page struct {
 	Next          *model.Post
 	Prev          *model.Post
 	Related       []*model.Post
+	HotPosts      []*model.Post
+	RandomPosts   []*model.Post
+	FollowedPosts []*model.Post
+	PopularBlogs  []*model.Blog
+	FollowedBlogs []*model.Blog
+	Following     map[int64]bool
+	IsFollowing   bool
 	YearCounts    []map[string]any
 	Followers     int
 	Handle        string
@@ -77,6 +84,7 @@ type Page struct {
 	CurrentPath   string
 	CommentsOn    bool
 	GuestComments bool
+	Theme         string
 }
 
 // Pagination describes a page of results.
@@ -240,6 +248,9 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 		p.Canonical = a.cfg.BaseURL + r.URL.EscapedPath()
 	}
 	theme := a.defaultTheme()
+	if p.Theme != "" && validThemeName(p.Theme) {
+		theme = p.Theme
+	}
 	if p.Blog != nil && p.Blog.Theme != "" {
 		theme = p.Blog.Theme
 	}

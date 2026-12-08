@@ -49,6 +49,7 @@ type Blog struct {
 	// Joined fields
 	OwnerName  string
 	PostCount  int
+	Followers  int
 	OwnerEmail string
 }
 

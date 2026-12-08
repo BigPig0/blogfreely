@@ -14,6 +14,21 @@
     </div>
     <div class="blog-actions">
       {{if .IsOwner}}<a class="btn" href="/me/posts/new?blog={{.Blog.ID}}">{{t "nav.write"}}</a>{{end}}
+      {{if and .User (ne .User.ID .Blog.OwnerID)}}
+        {{if .IsFollowing}}
+        <form method="post" action="/unfollow/{{.Blog.ID}}" class="inline-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="next" value="/{{.Blog.Alias}}/">
+          <button class="btn btn-ghost" type="submit">{{t "home.following_btn"}}</button>
+        </form>
+        {{else}}
+        <form method="post" action="/follow/{{.Blog.ID}}" class="inline-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="next" value="/{{.Blog.Alias}}/">
+          <button class="btn" type="submit">+ {{t "home.follow"}}</button>
+        </form>
+        {{end}}
+      {{end}}
       <a class="btn btn-ghost" href="/{{.Blog.Alias}}/archive">{{t "blog.archive"}}</a>
     </div>
   </section>
