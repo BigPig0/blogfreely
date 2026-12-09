@@ -26,10 +26,8 @@
     <nav class="nav">
       <a href="/archive">{{t "nav.archive"}}</a>
       {{if .User}}
-        <a class="btn btn-sm btn-ghost nav-write" href="/me/posts/new">{{t "nav.write"}}</a>
-        <a href="/me">{{t "nav.me"}}</a>
         {{if .IsAdmin}}<a href="/admin">{{t "nav.admin"}}</a>{{end}}
-        <a href="/me/profile">{{.User.Name}}</a>
+        <a href="/me/posts">{{.User.Name}}</a>
         <form method="post" action="/logout" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <button type="submit" class="linklike">{{t "nav.logout"}}</button>

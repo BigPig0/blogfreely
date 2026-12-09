@@ -1,0 +1,27 @@
+{{define "blog_search"}}{{template "head" .}}
+<main id="main" class="wrap narrow">
+  <div class="page-head">
+    <p class="eyebrow"><a href="/{{.Blog.Alias}}/">{{.Blog.Title}}</a></p>
+    <h1>{{t "search.title"}}</h1>
+    <form class="search-form" method="get" action="/{{.Blog.Alias}}/search" role="search">
+      <input type="search" name="q" value="{{.Query}}" placeholder="{{t "blog.search_placeholder"}}" aria-label="{{t "blog.search_placeholder"}}" autofocus>
+      <button class="btn" type="submit">{{t "search.button"}}</button>
+    </form>
+  </div>
+  {{template "flash" .}}
+  {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+  {{if .Query}}
+    <p class="muted">{{t "search.found"}} {{len .Results}} {{t "common.items"}}</p>
+    <div class="search-results">
+      {{range .Results}}
+      <article class="search-result">
+        <h2><a href="/{{.Post.BlogAlias}}/{{.Post.Slug}}">{{.Post.Title}}</a></h2>
+        <div class="post-card-meta"><time>{{date .Post.PublishedAt}}</time></div>
+        <p class="search-snippet">{{safeHTML .Snippet}}</p>
+      </article>
+      {{end}}
+    </div>
+    {{if not .Results}}<p class="empty">{{t "search.no_results"}}</p>{{end}}
+  {{end}}
+</main>
+{{template "footer" .}}{{end}}

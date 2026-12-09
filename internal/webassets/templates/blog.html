@@ -13,6 +13,12 @@
       </div>
     </div>
     <div class="blog-actions">
+      <form class="home-search blog-search" method="get" action="/{{.Blog.Alias}}/search" role="search">
+        <input type="search" name="q" placeholder="{{t "blog.search_placeholder"}}" aria-label="{{t "blog.search_placeholder"}}" required>
+        <button type="submit" aria-label="{{t "search.button"}}">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+        </button>
+      </form>
       {{if .IsOwner}}<a class="btn" href="/me/posts/new?blog={{.Blog.ID}}">{{t "nav.write"}}</a>{{end}}
       {{if and .User (ne .User.ID .Blog.OwnerID)}}
         {{if .IsFollowing}}

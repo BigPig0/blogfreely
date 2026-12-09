@@ -614,12 +614,25 @@ const ftsSnippet = `snippet(posts_fts, 2, char(1), char(2), '…', 28)`
 // and falls back to LIKE for one/two-character CJK queries, which trigram
 // cannot index.
 func (s *Store) Search(q string, limit int) ([]SearchResult, error) {
+	return s.searchPosts(q, 0, limit)
+}
+
+// SearchBlog runs the same search restricted to a single blog.
+func (s *Store) SearchBlog(q string, blogID int64, limit int) ([]SearchResult, error) {
+	return s.searchPosts(q, blogID, limit)
+}
+
+func (s *Store) searchPosts(q string, blogID int64, limit int) ([]SearchResult, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
 		return nil, nil
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 20
+	}
+	blogCond := ""
+	if blogID > 0 {
+		blogCond = " AND p.blog_id=?"
 	}
 	tokens := strings.Fields(q)
 	useFTS := utf8.RuneCountInString(q) >= 3
@@ -635,10 +648,15 @@ func (s *Store) Search(q string, limit int) ([]SearchResult, error) {
 			phrases = append(phrases, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
 		}
 		match := strings.Join(phrases, " AND ")
+		args := []any{match}
+		if blogID > 0 {
+			args = append(args, blogID)
+		}
+		args = append(args, limit)
 		rows, err := s.DB.Query(`SELECT `+postCols+`,`+ftsSnippet+postFrom+`
 			JOIN posts_fts ON posts_fts.rowid=p.id
-			WHERE posts_fts MATCH ? AND p.status='published'
-			ORDER BY bm25(posts_fts, 8.0, 3.0, 1.0) LIMIT ?`, match, limit)
+			WHERE posts_fts MATCH ? AND p.status='published'`+blogCond+`
+			ORDER BY bm25(posts_fts, 8.0, 3.0, 1.0) LIMIT ?`, args...)
 		if err == nil {
 			defer rows.Close()
 			var out []SearchResult
@@ -670,9 +688,14 @@ func (s *Store) Search(q string, limit int) ([]SearchResult, error) {
 	}
 
 	like := "%" + escapeLike(q) + "%"
+	likeArgs := []any{like, like}
+	if blogID > 0 {
+		likeArgs = append(likeArgs, blogID)
+	}
+	likeArgs = append(likeArgs, limit)
 	rows, err := s.DB.Query(`SELECT `+postCols+postFrom+`
-		WHERE p.status='published' AND (p.title LIKE ? ESCAPE '\' OR p.content_text LIKE ? ESCAPE '\')
-		ORDER BY p.published_at DESC LIMIT ?`, like, like, limit)
+		WHERE p.status='published' AND (p.title LIKE ? ESCAPE '\' OR p.content_text LIKE ? ESCAPE '\')`+blogCond+`
+		ORDER BY p.published_at DESC LIMIT ?`, likeArgs...)
 	if err != nil {
 		return nil, err
 	}

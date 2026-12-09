@@ -70,6 +70,8 @@ func (a *App) blogDispatch(w http.ResponseWriter, r *http.Request) {
 		a.blogHome(w, r)
 	case rest == "archive":
 		a.blogArchive(w, r)
+	case rest == "search":
+		a.blogSearch(w, r)
 	case rest == "feed" || rest == "feed.xml":
 		a.blogFeed(w, r)
 	case strings.HasPrefix(rest, "tag/"):
@@ -127,6 +129,46 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 		IsOwner:     u != nil && (u.IsAdmin() || u.ID == blog.OwnerID),
 		IsFollowing: isFollowing,
 	})
+}
+
+// blogSearch searches only the posts of the blog whose home page opened the
+// search box.
+func (a *App) blogSearch(w http.ResponseWriter, r *http.Request) {
+	alias := r.PathValue("blog")
+	blog, err := a.store.BlogByAlias(alias)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			a.renderError(w, r, 404, "error.not_found")
+			return
+		}
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	lang := currentLang(r)
+	p := &Page{
+		Title:       a.i18n.T(lang, "search.title") + " — " + blog.Title,
+		Description: blog.Description,
+		Blog:        blog,
+		Query:       q,
+	}
+	if q != "" {
+		if utf8.RuneCountInString(q) < 2 {
+			p.Errors = []string{a.i18n.T(lang, "search.min_chars")}
+		} else {
+			results, err := a.store.SearchBlog(q, blog.ID, 30)
+			if err != nil {
+				a.log.Error("blog search", "err", err)
+				a.renderError(w, r, 500, "error.server")
+				return
+			}
+			for i := range results {
+				results[i].Snippet = safeSnippet(results[i].Snippet)
+			}
+			p.Results = results
+		}
+	}
+	a.render(w, r, 200, "blog_search", p)
 }
 
 func (a *App) postPage(w http.ResponseWriter, r *http.Request) {

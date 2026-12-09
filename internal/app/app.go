@@ -184,7 +184,7 @@ func (a *App) routes(mux *http.ServeMux) {
 
 	// Member writing. These routes only ever touch the signed-in user's own
 	// posts, blogs, comments and media; site-wide management stays under /admin.
-	mux.HandleFunc("GET /me", a.meDashboard)
+	mux.HandleFunc("GET /me", a.meHome)
 	mux.HandleFunc("GET /me/posts", a.adminPosts)
 	mux.HandleFunc("GET /me/posts/new", a.adminPostNew)
 	mux.HandleFunc("POST /me/posts", a.adminPostCreate)

@@ -259,7 +259,7 @@ func (a *App) adminGate(next http.Handler) http.Handler {
 			return
 		}
 		if u := currentUser(r); u != nil && !u.IsAdmin() {
-			http.Redirect(w, r, "/me", http.StatusSeeOther)
+			http.Redirect(w, r, "/me/posts", http.StatusSeeOther)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -298,7 +298,7 @@ func homeFor(u *model.User) string {
 	if u != nil && u.IsAdmin() {
 		return "/admin"
 	}
-	return "/me"
+	return "/me/posts"
 }
 
 // apiUser authenticates via session or a personal API token.

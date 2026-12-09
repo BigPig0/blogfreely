@@ -37,21 +37,8 @@ func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (a *App) meDashboard(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
-	if u == nil {
-		return
-	}
-	blogs, _ := a.store.BlogsByOwner(u.ID)
-	posts, _ := a.store.ListPosts(0, "", u.ID, 0, 5)
-	comments, _ := a.store.ListCommentsByAuthor(u.ID, "", 0, 5)
-	a.render(w, r, 200, "me_dashboard", &Page{
-		Title:    a.i18n.T(currentLang(r), "me.dashboard"),
-		User:     u,
-		Blogs:    blogs,
-		Posts:    posts,
-		Comments: comments,
-	})
+func (a *App) meHome(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/me/posts", http.StatusFound)
 }
 
 func (a *App) blogsFor(u *model.User) []*model.Blog {
