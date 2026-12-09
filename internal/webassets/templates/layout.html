@@ -16,7 +16,7 @@
 <link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 </head>
-<body>
+<body{{if .Blog}} class="blog-interface"{{end}}>
 <a class="skip" href="#main">{{t "common.content"}}</a>
 <header class="site-header">
   <div class="wrap header-inner">

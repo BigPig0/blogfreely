@@ -2,7 +2,6 @@
 <main id="main" class="wrap">
   <section class="blog-hero">
     <div>
-      <p class="eyebrow">{{t "blog.about"}}</p>
       <h1>{{.Blog.Title}}</h1>
       {{if .Blog.Description}}<p class="hero-sub">{{.Blog.Description}}</p>{{end}}
       <div class="blog-meta">
@@ -19,7 +18,7 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
         </button>
       </form>
-      {{if .IsOwner}}<a class="btn" href="/me/posts/new?blog={{.Blog.ID}}">{{t "nav.write"}}</a>{{end}}
+      {{if .IsOwner}}<a class="btn btn-sm" href="/me/posts/new?blog={{.Blog.ID}}">{{t "nav.write"}}</a>{{end}}
       {{if and .User (ne .User.ID .Blog.OwnerID)}}
         {{if .IsFollowing}}
         <form method="post" action="/unfollow/{{.Blog.ID}}" class="inline-form">
@@ -35,7 +34,6 @@
         </form>
         {{end}}
       {{end}}
-      <a class="btn btn-ghost" href="/{{.Blog.Alias}}/archive">{{t "blog.archive"}}</a>
     </div>
   </section>
   {{template "flash" .}}
