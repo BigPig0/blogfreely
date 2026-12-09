@@ -811,7 +811,6 @@ func (a *App) adminSettings(w http.ResponseWriter, r *http.Request) {
 		Title:    a.i18n.T(currentLang(r), "admin.settings"),
 		User:     u,
 		Settings: settings,
-		Tags:     themeOptions(),
 	})
 }
 
@@ -827,9 +826,40 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
 	}
+	kv := map[string]string{
+		"registration_open": checkbox(r, "registration_open"),
+		"newsletter_auto":   checkbox(r, "newsletter_auto"),
+	}
+	if err := a.store.SetSettings(kv); err != nil {
+		http.Redirect(w, r, "/admin/settings?err=error.server", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/settings?ok=admin.saved", http.StatusSeeOther)
+}
+
+// ---------- member settings ----------
+
+func (a *App) meSettings(w http.ResponseWriter, r *http.Request) {
+	u := a.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	settings, _ := a.store.Settings()
+	a.render(w, r, 200, "me_settings", &Page{
+		Title:    a.i18n.T(currentLang(r), "me.settings"),
+		User:     u,
+		Settings: settings,
+		Tags:     themeOptions(),
+	})
+}
+
+func (a *App) meSettingsSave(w http.ResponseWriter, r *http.Request) {
+	if a.requireUser(w, r) == nil {
+		return
+	}
 	siteName := strings.TrimSpace(r.FormValue("site_name"))
 	if siteName == "" {
-		http.Redirect(w, r, "/admin/settings?err=error.required", http.StatusSeeOther)
+		http.Redirect(w, r, "/me/settings?err=error.required", http.StatusSeeOther)
 		return
 	}
 	theme := r.FormValue("default_theme")
@@ -845,15 +875,13 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 		"comments_enabled":    checkbox(r, "comments_enabled"),
 		"comments_guest":      checkbox(r, "comments_guest"),
 		"comments_moderation": checkbox(r, "comments_moderation"),
-		"registration_open":   checkbox(r, "registration_open"),
-		"newsletter_auto":     checkbox(r, "newsletter_auto"),
 	}
 	if err := a.store.SetSettings(kv); err != nil {
-		http.Redirect(w, r, "/admin/settings?err=error.server", http.StatusSeeOther)
+		http.Redirect(w, r, "/me/settings?err=error.server", http.StatusSeeOther)
 		return
 	}
 	a.setCookie(w, langCookie, lang, 365*24*60*60)
-	http.Redirect(w, r, "/admin/settings?ok=admin.saved", http.StatusSeeOther)
+	http.Redirect(w, r, "/me/settings?ok=admin.saved", http.StatusSeeOther)
 }
 
 func checkbox(r *http.Request, name string) string {

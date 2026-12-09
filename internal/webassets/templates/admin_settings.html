@@ -4,38 +4,13 @@
 {{template "flash" .}}
 <form method="post" action="/admin/settings">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
-<div class="admin-grid-2">
-  <section class="panel">
-    <h2>{{t "admin.site_settings"}}</h2>
-    <div class="stack">
-      <label>{{t "admin.site_name"}}<input type="text" name="site_name" value="{{index .Settings "site_name"}}" required></label>
-      <label>{{t "admin.site_description"}}<textarea name="site_description" rows="3">{{index .Settings "site_description"}}</textarea></label>
-      <label>{{t "common.language"}}
-        <select name="default_language">
-          <option value="zh-CN" {{if eq (index .Settings "default_language") "zh-CN"}}selected{{end}}>简体中文</option>
-          <option value="en" {{if eq (index .Settings "default_language") "en"}}selected{{end}}>English</option>
-        </select>
-      </label>
-      <label>{{t "admin.default_theme"}}
-        <select name="default_theme">
-          {{$theme := index .Settings "default_theme"}}
-          {{range .Tags}}<option value="{{.slug}}" {{if eq .slug $theme}}selected{{end}}>{{.name}}</option>{{end}}
-        </select>
-      </label>
-    </div>
-  </section>
-  <section class="panel">
-    <h2>{{t "admin.comments"}} &amp; {{t "newsletter.title"}}</h2>
-    <div class="stack">
-      <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" {{if eq (index .Settings "comments_enabled") "1"}}checked{{end}}> {{t "admin.comments_enabled"}}</label>
-      <label class="checkline"><input type="checkbox" name="comments_guest" value="1" {{if eq (index .Settings "comments_guest") "1"}}checked{{end}}> {{t "admin.comments_guest"}}</label>
-      <label class="checkline"><input type="checkbox" name="comments_moderation" value="1" {{if eq (index .Settings "comments_moderation") "1"}}checked{{end}}> {{t "admin.comments_moderation"}}</label>
-      <label class="checkline"><input type="checkbox" name="registration_open" value="1" {{if eq (index .Settings "registration_open") "1"}}checked{{end}}> {{t "admin.registration_open"}}</label>
-      <label class="checkline"><input type="checkbox" name="newsletter_auto" value="1" {{if eq (index .Settings "newsletter_auto") "1"}}checked{{end}}> {{t "admin.newsletter_auto"}}</label>
-      <p class="muted small">{{t "admin.smtp_note"}}</p>
-    </div>
-  </section>
-</div>
+<section class="panel">
+  <div class="stack">
+    <label class="checkline"><input type="checkbox" name="registration_open" value="1" {{if eq (index .Settings "registration_open") "1"}}checked{{end}}> {{t "admin.registration_open"}}</label>
+    <label class="checkline"><input type="checkbox" name="newsletter_auto" value="1" {{if eq (index .Settings "newsletter_auto") "1"}}checked{{end}}> {{t "admin.newsletter_auto"}}</label>
+    <p class="muted small">{{t "admin.smtp_note"}}</p>
+  </div>
+</section>
 <div class="form-row"><button class="btn" type="submit">{{t "common.save"}}</button></div>
 </form>
 {{template "adminbarend" .}}

@@ -202,6 +202,8 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /me/media", a.adminMedia)
 	mux.HandleFunc("POST /me/upload", a.adminUpload)
 	mux.HandleFunc("POST /me/media/{id}/delete", a.adminMediaDelete)
+	mux.HandleFunc("GET /me/settings", a.meSettings)
+	mux.HandleFunc("POST /me/settings", a.meSettingsSave)
 	mux.HandleFunc("GET /me/profile", a.adminProfile)
 	mux.HandleFunc("POST /me/profile", a.adminProfileSave)
 	mux.HandleFunc("POST /me/profile/password", a.adminPasswordChange)
