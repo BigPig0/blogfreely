@@ -5,9 +5,11 @@
       <p class="eyebrow">{{t "home.eyebrow"}}</p>
       <h1 class="hero-title">{{.SiteName}}</h1>
       <p class="hero-sub">{{.SiteDescription}}</p>
-      <form class="search-form" method="get" action="/search" role="search">
-        <input type="search" name="q" placeholder="{{t "search.placeholder"}}" aria-label="{{t "search.title"}}">
-        <button class="btn" type="submit">{{t "search.button"}}</button>
+      <form class="home-search" method="get" action="/search" role="search">
+        <input type="search" name="q" placeholder="{{t "home.search_placeholder"}}" aria-label="{{t "search.title"}}" required>
+        <button type="submit" aria-label="{{t "search.button"}}">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+        </button>
       </form>
     </div>
     <div class="hero-stats">

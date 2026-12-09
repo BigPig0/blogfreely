@@ -154,8 +154,6 @@ func (a *App) routes(mux *http.ServeMux) {
 	// Admin.
 	mux.HandleFunc("GET /admin", a.adminDashboard)
 	mux.HandleFunc("GET /admin/posts", a.adminPosts)
-	mux.HandleFunc("GET /admin/posts/new", a.adminPostNew)
-	mux.HandleFunc("POST /admin/posts", a.adminPostCreate)
 	mux.HandleFunc("GET /admin/posts/{id}/edit", a.adminPostEdit)
 	mux.HandleFunc("POST /admin/posts/{id}", a.adminPostUpdate)
 	mux.HandleFunc("POST /admin/posts/{id}/delete", a.adminPostDelete)
@@ -167,9 +165,6 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/users", a.adminUsers)
 	mux.HandleFunc("POST /admin/users", a.adminUserCreate)
 	mux.HandleFunc("POST /admin/users/{id}", a.adminUserUpdate)
-	mux.HandleFunc("GET /admin/blogs", a.adminBlogs)
-	mux.HandleFunc("POST /admin/blogs", a.adminBlogCreate)
-	mux.HandleFunc("POST /admin/blogs/{id}", a.adminBlogUpdate)
 	mux.HandleFunc("GET /admin/media", a.adminMedia)
 	mux.HandleFunc("POST /admin/upload", a.adminUpload)
 	mux.HandleFunc("POST /admin/media/{id}/delete", a.adminMediaDelete)
@@ -186,12 +181,6 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/newsletters/{id}/delete", a.adminNewsletterDelete)
 	mux.HandleFunc("GET /admin/settings", a.adminSettings)
 	mux.HandleFunc("POST /admin/settings", a.adminSettingsSave)
-	mux.HandleFunc("GET /admin/profile", a.adminProfile)
-	mux.HandleFunc("POST /admin/profile", a.adminProfileSave)
-	mux.HandleFunc("POST /admin/profile/password", a.adminPasswordChange)
-	mux.HandleFunc("POST /admin/profile/verify", a.adminResendVerification)
-	mux.HandleFunc("POST /admin/profile/tokens", a.adminTokenCreate)
-	mux.HandleFunc("POST /admin/profile/tokens/delete", a.adminTokenDelete)
 
 	// Member writing. These routes only ever touch the signed-in user's own
 	// posts, blogs, comments and media; site-wide management stays under /admin.

@@ -25,22 +25,15 @@ func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stats := map[string]int{}
-	stats["posts"], _ = a.store.CountPosts(0, "", 0)
-	stats["published"], _ = a.store.CountPosts(0, "published", 0)
+	stats["posts"], _ = a.store.CountPosts(0, "published", 0)
 	stats["comments"], _ = a.store.CountComments("")
 	stats["pending"], _ = a.store.CountComments("pending")
 	stats["users"], _ = a.store.CountUsers()
 	stats["subscribers"], _ = a.store.CountSubscribers("confirmed")
-	recent, _ := a.store.ListComments("", 0, 8)
-	posts, _ := a.store.ListPosts(0, "", 0, 0, 8)
-	pending, _ := a.store.CountComments("pending")
 	a.render(w, r, 200, "admin_dashboard", &Page{
-		Title:    a.i18n.T(currentLang(r), "admin.dashboard"),
-		User:     u,
-		Stats:    stats,
-		Comments: recent,
-		Posts:    posts,
-		Message:  strconv.Itoa(pending),
+		Title: a.i18n.T(currentLang(r), "admin.dashboard"),
+		User:  u,
+		Stats: stats,
 	})
 }
 
@@ -50,19 +43,12 @@ func (a *App) meDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blogs, _ := a.store.BlogsByOwner(u.ID)
-	stats := map[string]int{}
-	stats["posts"], _ = a.store.CountPosts(0, "", u.ID)
-	stats["published"], _ = a.store.CountPosts(0, "published", u.ID)
-	stats["comments"], _ = a.store.CountCommentsByAuthor(u.ID, "")
-	stats["pending"], _ = a.store.CountCommentsByAuthor(u.ID, "pending")
-	stats["blogs"] = len(blogs)
 	posts, _ := a.store.ListPosts(0, "", u.ID, 0, 5)
 	comments, _ := a.store.ListCommentsByAuthor(u.ID, "", 0, 5)
 	a.render(w, r, 200, "me_dashboard", &Page{
 		Title:    a.i18n.T(currentLang(r), "me.dashboard"),
 		User:     u,
 		Blogs:    blogs,
-		Stats:    stats,
 		Posts:    posts,
 		Comments: comments,
 	})

@@ -3,47 +3,43 @@
 <div class="admin-head">
   <div>
     <h1>{{t "admin.dashboard"}}</h1>
-    <p class="muted">{{t "home.welcome"}} {{.SiteName}}</p>
+    <p class="muted">{{t "admin.overview_hint"}}</p>
   </div>
-  <a class="btn" href="/admin/posts/new">{{t "nav.write"}}</a>
 </div>
 {{template "flash" .}}
 <div class="stat-grid">
+  <a class="stat-card" href="/admin/users"><span class="stat-num">{{index .Stats "users"}}</span><span class="stat-label">{{t "admin.users_total"}}</span></a>
   <a class="stat-card" href="/admin/posts"><span class="stat-num">{{index .Stats "posts"}}</span><span class="stat-label">{{t "admin.posts_total"}}</span></a>
-  <a class="stat-card" href="/admin/posts?status=published"><span class="stat-num">{{index .Stats "published"}}</span><span class="stat-label">{{t "common.published"}}</span></a>
   <a class="stat-card" href="/admin/comments"><span class="stat-num">{{index .Stats "comments"}}</span><span class="stat-label">{{t "admin.comments_total"}}</span></a>
-  <a class="stat-card highlight" href="/admin/comments?status=pending"><span class="stat-num">{{.Message}}</span><span class="stat-label">{{t "admin.pending_comments"}}</span></a>
+  <a class="stat-card highlight" href="/admin/comments?status=pending"><span class="stat-num">{{index .Stats "pending"}}</span><span class="stat-label">{{t "admin.pending_comments"}}</span></a>
   <a class="stat-card" href="/admin/subscribers"><span class="stat-num">{{index .Stats "subscribers"}}</span><span class="stat-label">{{t "admin.subscribers_total"}}</span></a>
 </div>
 <div class="admin-grid-2">
   <section class="panel">
-    <div class="section-head"><h2>{{t "admin.posts"}}</h2><a href="/admin/posts">{{t "common.all"}} →</a></div>
-    <table class="table">
-      <thead><tr><th>{{t "common.title"}}</th><th>{{t "common.status"}}</th><th>{{t "common.date"}}</th></tr></thead>
-      <tbody>
-      {{range .Posts}}
-        <tr>
-          <td><a href="/admin/posts/{{.ID}}/edit">{{.Title}}</a></td>
-          <td><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span></td>
-          <td>{{date .UpdatedAt}}</td>
-        </tr>
-      {{end}}
-      {{if not .Posts}}<tr><td colspan="3" class="muted">{{t "home.empty"}}</td></tr>{{end}}
-      </tbody>
-    </table>
+    <h2>{{t "admin.site_settings"}}</h2>
+    <p class="muted">{{t "admin.settings_hint"}}</p>
+    <a class="btn btn-sm" href="/admin/settings">{{t "common.edit"}} →</a>
   </section>
   <section class="panel">
-    <div class="section-head"><h2>{{t "admin.recent_comments"}}</h2><a href="/admin/comments">{{t "common.all"}} →</a></div>
-    <div class="mini-comments">
-      {{range .Comments}}
-      <div class="mini-comment">
-        <div class="mini-comment-head"><strong>{{.AuthorName}}</strong><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span></div>
-        <p>{{excerpt .Content 90}}</p>
-        <a class="small" href="/{{.BlogAlias}}/{{.PostSlug}}#comment-{{.ID}}">{{.PostTitle}}</a>
-      </div>
-      {{end}}
-      {{if not .Comments}}<p class="muted">{{t "common.none"}}</p>{{end}}
+    <h2>{{t "admin.quick_links"}}</h2>
+    <div class="tag-list">
+      <a class="chip" href="/admin/users">{{t "admin.users"}}</a>
+      <a class="chip" href="/admin/subscribers">{{t "admin.subscribers"}}</a>
+      <a class="chip" href="/admin/newsletters">{{t "admin.newsletters"}}</a>
+      <a class="chip" href="/admin/media">{{t "admin.media"}}</a>
     </div>
+  </section>
+</div>
+<div class="admin-grid-2">
+  <section class="panel">
+    <h2>{{t "admin.posts"}}</h2>
+    <p class="muted">{{t "admin.posts_hint"}}</p>
+    <a class="btn btn-sm btn-ghost" href="/admin/posts">{{t "common.all"}} →</a>
+  </section>
+  <section class="panel">
+    <h2>{{t "admin.comments"}}</h2>
+    <p class="muted">{{t "admin.comments_hint"}}</p>
+    <a class="btn btn-sm btn-ghost" href="/admin/comments">{{t "common.all"}} →</a>
   </section>
 </div>
 {{template "adminbarend" .}}

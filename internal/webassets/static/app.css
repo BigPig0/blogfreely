@@ -131,6 +131,23 @@ label input, label select, label textarea { margin-top: .3rem; font-weight: 400;
 .hero-sub { color: var(--fg-muted); font-size: 1.05rem; max-width: 52ch; }
 .search-form { display: flex; gap: .5rem; margin-top: 1.25rem; max-width: 520px; }
 .search-form input { flex: 1; }
+.home-search {
+  display: flex; align-items: center; gap: .35rem;
+  margin-top: 1.1rem; max-width: 300px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 999px;
+  padding: .2rem .25rem .2rem .8rem;
+}
+.home-search:focus-within { border-color: var(--accent); }
+.home-search input {
+  flex: 1; min-width: 0; border: 0; background: transparent; padding: .3rem 0;
+  font: inherit; font-size: .84rem; color: var(--fg); outline: none;
+}
+.home-search button {
+  display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto;
+  border: 0; border-radius: 999px; background: var(--accent-soft); color: var(--accent);
+  cursor: pointer;
+}
+.home-search button:hover { background: var(--accent); color: var(--accent-fg); }
 .hero-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
 .stat { background: var(--bg-soft); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; display: flex; flex-direction: column; }
 .stat-num { font-size: 1.7rem; font-weight: 800; letter-spacing: -.03em; }
@@ -232,6 +249,10 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 .
 .admin-head h1 { margin: 0; font-size: 1.6rem; }
 .admin-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; align-items: start; }
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .9rem; margin-bottom: 1.5rem; }
+.me-stats { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; margin: 0 0 1.1rem; font-size: .76rem; color: var(--fg-muted); }
+.me-stats a { color: var(--fg-muted); }
+.me-stats a:hover { color: var(--accent); text-decoration: none; }
+.me-stats b { color: var(--fg); font-weight: 700; }
 .stat-card { display: flex; flex-direction: column; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; color: var(--fg); }
 .stat-card:hover { border-color: var(--accent); text-decoration: none; }
 .stat-card.highlight { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--accent-soft); }

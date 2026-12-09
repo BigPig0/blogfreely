@@ -24,11 +24,9 @@
     <input type="checkbox" id="nav-toggle" class="nav-toggle">
     <label for="nav-toggle" class="nav-burger" aria-label="Menu"><span></span><span></span><span></span></label>
     <nav class="nav">
-      <a href="/">{{t "nav.home"}}</a>
       <a href="/archive">{{t "nav.archive"}}</a>
-      <a href="/search">{{t "nav.search"}}</a>
       {{if .User}}
-        <a class="btn btn-sm" href="/me/posts/new">{{t "nav.write"}}</a>
+        <a class="btn btn-sm btn-ghost nav-write" href="/me/posts/new">{{t "nav.write"}}</a>
         <a href="/me">{{t "nav.me"}}</a>
         {{if .IsAdmin}}<a href="/admin">{{t "nav.admin"}}</a>{{end}}
         <a href="/me/profile">{{.User.Name}}</a>
@@ -87,33 +85,36 @@
   <a href="/admin" class="{{if eq .Path "/admin"}}active{{end}}">{{t "admin.dashboard"}}</a>
   <a href="/admin/posts" class="{{if hasPrefix .Path "/admin/posts"}}active{{end}}">{{t "admin.posts"}}</a>
   <a href="/admin/comments" class="{{if hasPrefix .Path "/admin/comments"}}active{{end}}">{{t "admin.comments"}}</a>
-  <a href="/admin/blogs" class="{{if hasPrefix .Path "/admin/blogs"}}active{{end}}">{{t "admin.blogs"}}</a>
   <a href="/admin/media" class="{{if hasPrefix .Path "/admin/media"}}active{{end}}">{{t "admin.media"}}</a>
   <a href="/admin/subscribers" class="{{if hasPrefix .Path "/admin/subscribers"}}active{{end}}">{{t "admin.subscribers"}}</a>
   <a href="/admin/newsletters" class="{{if hasPrefix .Path "/admin/newsletters"}}active{{end}}">{{t "admin.newsletters"}}</a>
   <a href="/admin/users" class="{{if hasPrefix .Path "/admin/users"}}active{{end}}">{{t "admin.users"}}</a>
   <a href="/admin/settings" class="{{if hasPrefix .Path "/admin/settings"}}active{{end}}">{{t "admin.settings"}}</a>
-  <a href="/admin/profile" class="{{if hasPrefix .Path "/admin/profile"}}active{{end}}">{{t "admin.profile"}}</a>
-  <a href="/me">{{t "nav.me"}}</a>
-  <a href="/">{{t "admin.view_site"}}</a>
 </aside>
 <main id="main" class="admin-main">
+{{end}}
+
+{{define "mestats"}}
+<div class="me-stats">
+  <a href="/me/posts"><b>{{index .Stats "posts"}}</b> {{t "me.posts"}}</a>
+  <a href="/me/posts?status=published"><b>{{index .Stats "published"}}</b> {{t "common.published"}}</a>
+  <a href="/me/comments"><b>{{index .Stats "comments"}}</b> {{t "me.comments_total"}}</a>
+  <a href="/me/comments?status=pending"><b>{{index .Stats "pending"}}</b> {{t "me.pending"}}</a>
+  <a href="/me/blogs"><b>{{index .Stats "blogs"}}</b> {{t "me.blogs_total"}}</a>
+</div>
 {{end}}
 
 {{define "writebar"}}
 <div class="admin-shell">
 <aside class="admin-side">
-  <div class="admin-side-title">{{t "nav.me"}}</div>
-  <a href="/me" class="{{if eq .Path "/me"}}active{{end}}">{{t "me.dashboard"}}</a>
   <a href="/me/posts" class="{{if hasPrefix .Path "/me/posts"}}active{{end}}">{{t "me.posts"}}</a>
   <a href="/me/comments" class="{{if hasPrefix .Path "/me/comments"}}active{{end}}">{{t "me.comments"}}</a>
   <a href="/me/blogs" class="{{if hasPrefix .Path "/me/blogs"}}active{{end}}">{{t "me.blogs"}}</a>
   <a href="/me/media" class="{{if hasPrefix .Path "/me/media"}}active{{end}}">{{t "me.media"}}</a>
   <a href="/me/profile" class="{{if hasPrefix .Path "/me/profile"}}active{{end}}">{{t "admin.profile"}}</a>
-  {{if .IsAdmin}}<a href="/admin">{{t "nav.admin"}}</a>{{end}}
-  <a href="/">{{t "admin.view_site"}}</a>
 </aside>
 <main id="main" class="admin-main">
+{{template "mestats" .}}
 {{end}}
 
 {{define "sidebar"}}{{if .IsAdminArea}}{{template "adminbar" .}}{{else}}{{template "writebar" .}}{{end}}{{end}}

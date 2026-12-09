@@ -2,7 +2,7 @@
 {{template "sidebar" .}}
 <div class="admin-head">
   <h1>{{if .IsAdminArea}}{{t "admin.posts"}}{{else}}{{t "me.posts"}}{{end}}</h1>
-  <a class="btn" href="{{$base}}/posts/new">{{t "nav.write"}}</a>
+  {{if not .IsAdminArea}}<a class="btn" href="{{$base}}/posts/new">{{t "nav.write"}}</a>{{end}}
 </div>
 {{template "flash" .}}
 <div class="filter-bar">

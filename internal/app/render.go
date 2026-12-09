@@ -239,6 +239,20 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	p.Year = time.Now().Year()
 	p.Base = areaBase(r)
 	p.IsAdminArea = isAdminArea(r)
+	// The writing area shows a compact, site-wide strip of the member's own
+	// counts at the top of every page, so each member page needs them even
+	// when its handler did not load statistics itself.
+	if p.User != nil && strings.HasPrefix(r.URL.Path, "/me") {
+		if p.Stats == nil {
+			p.Stats = map[string]int{}
+		}
+		p.Stats["posts"], _ = a.store.CountPosts(0, "", p.User.ID)
+		p.Stats["published"], _ = a.store.CountPosts(0, "published", p.User.ID)
+		p.Stats["comments"], _ = a.store.CountCommentsByAuthor(p.User.ID, "")
+		p.Stats["pending"], _ = a.store.CountCommentsByAuthor(p.User.ID, "pending")
+		blogs, _ := a.store.BlogsByOwner(p.User.ID)
+		p.Stats["blogs"] = len(blogs)
+	}
 	if p.Title == "" {
 		if p.Post != nil {
 			p.Title = p.Post.Title
