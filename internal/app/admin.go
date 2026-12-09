@@ -535,6 +535,7 @@ func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
 	adminArea := isAdminArea(r)
 	blogs := a.blogsForArea(u, adminArea)
 	canCreate := u.IsAdmin() || (u.CanCreateBlogs && len(blogs) < u.MaxBlogs)
+	settings, _ := a.store.Settings()
 	var users []*model.User
 	if adminArea && u.IsAdmin() {
 		users, _ = a.store.ListUsers()
@@ -544,6 +545,7 @@ func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
 		User:          u,
 		Blogs:         blogs,
 		Users:         users,
+		Settings:      settings,
 		CanCreateBlog: canCreate,
 	})
 }
@@ -814,14 +816,6 @@ func (a *App) adminSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func themeOptions() []map[string]any {
-	out := make([]map[string]any, 0, len(themeNames))
-	for _, n := range themeNames {
-		out = append(out, map[string]any{"name": n, "slug": n})
-	}
-	return out
-}
-
 func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
@@ -837,51 +831,25 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/settings?ok=admin.saved", http.StatusSeeOther)
 }
 
-// ---------- member settings ----------
+// ---------- member blog comments ----------
 
-func (a *App) meSettings(w http.ResponseWriter, r *http.Request) {
-	u := a.requireUser(w, r)
-	if u == nil {
-		return
-	}
-	settings, _ := a.store.Settings()
-	a.render(w, r, 200, "me_settings", &Page{
-		Title:    a.i18n.T(currentLang(r), "me.settings"),
-		User:     u,
-		Settings: settings,
-		Tags:     themeOptions(),
-	})
-}
-
-func (a *App) meSettingsSave(w http.ResponseWriter, r *http.Request) {
+// meBlogCommentsSave stores the comment options shown on the member's blogs
+// page. They are site-wide switches, but that page is where members manage
+// how their own blogs accept comments.
+func (a *App) meBlogCommentsSave(w http.ResponseWriter, r *http.Request) {
 	if a.requireUser(w, r) == nil {
 		return
 	}
-	siteName := strings.TrimSpace(r.FormValue("site_name"))
-	if siteName == "" {
-		http.Redirect(w, r, "/me/settings?err=error.required", http.StatusSeeOther)
-		return
-	}
-	theme := r.FormValue("default_theme")
-	if !validThemeName(theme) {
-		theme = "default"
-	}
-	lang := r.FormValue("default_language")
 	kv := map[string]string{
-		"site_name":           siteName,
-		"site_description":    strings.TrimSpace(r.FormValue("site_description")),
-		"default_language":    lang,
-		"default_theme":       theme,
 		"comments_enabled":    checkbox(r, "comments_enabled"),
 		"comments_guest":      checkbox(r, "comments_guest"),
 		"comments_moderation": checkbox(r, "comments_moderation"),
 	}
 	if err := a.store.SetSettings(kv); err != nil {
-		http.Redirect(w, r, "/me/settings?err=error.server", http.StatusSeeOther)
+		http.Redirect(w, r, "/me/blogs?err=error.server", http.StatusSeeOther)
 		return
 	}
-	a.setCookie(w, langCookie, lang, 365*24*60*60)
-	http.Redirect(w, r, "/me/settings?ok=admin.saved", http.StatusSeeOther)
+	http.Redirect(w, r, "/me/blogs?ok=admin.saved", http.StatusSeeOther)
 }
 
 func checkbox(r *http.Request, name string) string {

@@ -23,6 +23,20 @@
 {{else}}
 <p class="muted">{{t "me.no_more_blogs"}}</p>
 {{end}}
+{{if not .IsAdminArea}}
+<section class="panel">
+  <h2>{{t "admin.comments"}}</h2>
+  <form method="post" action="{{$base}}/blogs/comments" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="stack">
+      <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" {{if eq (index .Settings "comments_enabled") "1"}}checked{{end}}> {{t "admin.comments_enabled"}}</label>
+      <label class="checkline"><input type="checkbox" name="comments_guest" value="1" {{if eq (index .Settings "comments_guest") "1"}}checked{{end}}> {{t "admin.comments_guest"}}</label>
+      <label class="checkline"><input type="checkbox" name="comments_moderation" value="1" {{if eq (index .Settings "comments_moderation") "1"}}checked{{end}}> {{t "admin.comments_moderation"}}</label>
+    </div>
+    <div class="form-row"><button class="btn btn-sm" type="submit">{{t "common.save"}}</button></div>
+  </form>
+</section>
+{{end}}
 <div class="blog-admin-list">
 {{range .Blogs}}
   <section class="panel">
