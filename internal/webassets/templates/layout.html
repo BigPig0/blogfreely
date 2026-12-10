@@ -13,6 +13,14 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="{{.ThemeCSS}}">
 {{if .CustomCSS}}<style>{{.CustomCSS}}</style>{{end}}
+{{if .EditorAssets}}
+<link rel="stylesheet" href="/static/vendor/toastui/toastui-editor.min.css">
+<link rel="stylesheet" href="/static/vendor/toastui/toastui-editor-dark.min.css">
+<link rel="stylesheet" href="/static/vendor/toastui/editor-overrides.css">
+<script src="/static/vendor/toastui/toastui-editor.min.js" defer></script>
+{{if eq .Lang "zh-CN"}}<script src="/static/vendor/toastui/zh-cn.min.js" defer></script>{{end}}
+<script src="/static/editor.js" defer></script>
+{{end}}
 <link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 </head>

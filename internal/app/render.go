@@ -39,6 +39,7 @@ type Page struct {
 	Flash           string
 	FlashKind       string
 	Year            int
+	EditorAssets    bool
 
 	Posts         []*model.Post
 	Post          *model.Post
@@ -79,7 +80,6 @@ type Page struct {
 	APIToken      string
 	APITokens     []map[string]string
 	Message       string
-	Preview       template.HTML
 	PostCount     int
 	CommentCount  int
 	CurrentPath   string

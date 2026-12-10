@@ -9,7 +9,6 @@
 <div class="admin-head">
   <h1>{{if eq .Message "new"}}{{t "admin.new_post"}}{{else}}{{t "admin.edit_post"}}{{end}}</h1>
   <div class="form-row">
-    <button class="btn btn-ghost" type="button" id="preview-btn">{{t "admin.preview"}}</button>
     <button class="btn" type="submit">{{t "common.save"}}</button>
   </div>
 </div>
@@ -36,12 +35,13 @@
     <label class="full">{{t "common.summary"}} <span class="muted">({{t "common.optional"}})</span>
       <input type="text" name="summary" value="{{index .Form "summary"}}" maxlength="400">
     </label>
-    <div class="editor-tabs">
-      <span class="tab-label">{{t "common.content"}} · Markdown</span>
-      <span class="muted small">Ctrl/⌘ + S</span>
-    </div>
-    <textarea class="code-area" name="content_md" rows="22" placeholder="# {{t "common.title"}}">{{index .Form "content_md"}}</textarea>
-    <div id="preview-pane" class="article-body preview-pane" hidden></div>
+    <div id="bf-editor" class="bf-editor"
+      data-upload-url="{{if .IsAdminArea}}/admin/upload?json=1{{else}}/me/upload?json=1{{end}}"
+      data-upload-failed="{{t "editor.upload_failed"}}"
+      data-emoji-label="{{t "editor.emoji"}}"
+      data-placeholder="{{t "editor.placeholder"}}"></div>
+    <textarea name="content_md" hidden>{{index .Form "content_md"}}</textarea>
+    <p class="muted small bf-editor-hint">{{t "editor.hint"}} · Ctrl/⌘ + S</p>
   </div>
   <aside class="editor-side">
     <section class="panel">

@@ -156,12 +156,13 @@ func (a *App) adminPostNew(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.render(w, r, 200, "admin_editor", &Page{
-		Title:   a.i18n.T(currentLang(r), "admin.new_post"),
-		User:    u,
-		Blogs:   blogs,
-		Blog:    blogByID(blogs, selected),
-		Form:    map[string]string{"status": "draft", "blog_id": strconv.FormatInt(selected, 10)},
-		Message: "new",
+		Title:        a.i18n.T(currentLang(r), "admin.new_post"),
+		User:         u,
+		Blogs:        blogs,
+		Blog:         blogByID(blogs, selected),
+		Form:         map[string]string{"status": "draft", "blog_id": strconv.FormatInt(selected, 10)},
+		Message:      "new",
+		EditorAssets: true,
 	})
 }
 
@@ -291,11 +292,12 @@ func (a *App) adminPostEdit(w http.ResponseWriter, r *http.Request) {
 	tags, _ := a.store.TagsForPost(p.ID)
 	blogs := a.blogsForArea(u, adminArea)
 	a.render(w, r, 200, "admin_editor", &Page{
-		Title: a.i18n.T(currentLang(r), "admin.edit_post"),
-		User:  u,
-		Post:  p,
-		Blog:  blogByID(blogs, p.BlogID),
-		Blogs: blogs,
+		Title:        a.i18n.T(currentLang(r), "admin.edit_post"),
+		User:         u,
+		Post:         p,
+		Blog:         blogByID(blogs, p.BlogID),
+		Blogs:        blogs,
+		EditorAssets: true,
 		Form: map[string]string{
 			"title": p.Title, "slug": p.Slug, "summary": p.Summary, "content_md": p.ContentMD,
 			"status": p.Status, "tags": strings.Join(tags, ", "), "blog_id": strconv.FormatInt(p.BlogID, 10),
@@ -388,15 +390,6 @@ func (a *App) adminPostDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.store.DeletePost(id)
 	areaRedirect(w, r, "/posts?ok=admin.deleted")
-}
-
-func (a *App) adminPreview(w http.ResponseWriter, r *http.Request) {
-	if a.areaUser(w, r) == nil {
-		return
-	}
-	html, _ := a.md.Render(r.FormValue("content_md"))
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]string{"html": html})
 }
 
 // ---------- users ----------

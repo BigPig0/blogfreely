@@ -1,0 +1,142 @@
+/* Toast UI Editor integration for the Blogfreely writing area. */
+.bf-editor { margin-top: .2rem; }
+
+.bf-editor .toastui-editor-defaultUI {
+  border-color: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+}
+
+.bf-editor .toastui-editor-defaultUI-toolbar,
+.bf-editor .toastui-editor-toolbar {
+  background: var(--bg-soft);
+  border-bottom-color: var(--border);
+}
+
+.bf-editor .toastui-editor-toolbar-divider {
+  background-color: var(--border);
+}
+
+.bf-editor .toastui-editor-md-container,
+.bf-editor .toastui-editor-ww-container,
+.bf-editor .toastui-editor-md-preview {
+  background: var(--bg-elev);
+}
+
+.bf-editor .toastui-editor-contents {
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
+.bf-editor .toastui-editor-contents h1,
+.bf-editor .toastui-editor-contents h2,
+.bf-editor .toastui-editor-contents h3,
+.bf-editor .toastui-editor-contents h4,
+.bf-editor .toastui-editor-contents h5,
+.bf-editor .toastui-editor-contents h6,
+.bf-editor .toastui-editor-contents strong {
+  color: var(--fg);
+}
+
+.bf-editor .toastui-editor-contents a { color: var(--accent); }
+.bf-editor .toastui-editor-contents blockquote { border-left-color: var(--border-strong); color: var(--fg-muted); }
+.bf-editor .toastui-editor-contents code { background: var(--bg-soft); }
+.bf-editor .toastui-editor-contents pre { background: var(--bg-soft); }
+.bf-editor .toastui-editor-contents table th,
+.bf-editor .toastui-editor-contents table td { border-color: var(--border); }
+.bf-editor .toastui-editor-contents table th { background: var(--bg-soft); }
+
+.bf-editor .toastui-editor-mode-switch {
+  background: var(--bg-soft);
+  border-top-color: var(--border);
+}
+
+.bf-editor .toastui-editor-mode-switch .tab-item {
+  color: var(--fg-muted);
+  border-color: transparent;
+}
+
+.bf-editor .toastui-editor-mode-switch .tab-item.active {
+  color: var(--fg);
+  border-color: var(--border);
+  background: var(--bg-elev);
+}
+
+.bf-editor .toastui-editor-toolbar .bf-toolbar-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bf-editor .toastui-editor-toolbar .bf-toolbar-emoji:hover {
+  background: var(--bg-elev);
+}
+
+.bf-editor-hint { margin: .5rem 0 0; }
+
+/* On narrow screens Toast UI anchors the "more" toolbar dropdown to the
+   trigger, which can push its first items off the left edge. Keep it inside
+   the editor and let it wrap so every tool stays reachable. */
+@media (max-width: 720px) {
+  .bf-editor .toastui-editor-dropdown-toolbar {
+    left: 0 !important;
+    right: auto !important;
+    max-width: calc(100vw - 44px);
+    flex-wrap: wrap;
+  }
+
+  .bf-editor .toastui-editor-defaultUI-toolbar button {
+    margin-left: 3px;
+    margin-right: 3px;
+  }
+
+  .bf-editor .toastui-editor-toolbar-divider {
+    margin-left: 8px;
+    margin-right: 8px;
+  }
+}
+
+/* Emoji picker opened from the editor toolbar. */
+.bf-emoji-popover {
+  position: fixed;
+  z-index: 1000;
+  display: none;
+  grid-template-columns: repeat(10, 1fr);
+  gap: .1rem;
+  width: 350px;
+  max-height: 300px;
+  overflow: auto;
+  padding: .45rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .45);
+}
+
+.bf-emoji-popover button {
+  padding: .25rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bf-emoji-popover button:hover,
+.bf-emoji-popover button:focus-visible {
+  background: var(--bg-soft);
+  outline: none;
+}

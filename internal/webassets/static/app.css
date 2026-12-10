@@ -283,11 +283,11 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 .
 
 /* editor */
 .editor-form { width: 100%; }
-.editor-grid { display: grid; grid-template-columns: 1fr 260px; gap: 1.5rem; align-items: start; }
+.editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 1.5rem; align-items: start; }
+.editor-main { min-width: 0; }
 .title-input { font-size: 1.5rem !important; font-weight: 700; border: 0 !important; border-bottom: 1px solid var(--border) !important; border-radius: 0 !important; padding: .5rem 0 !important; box-shadow: none !important; background: transparent; }
 .editor-meta-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: .8rem; margin: 1rem 0; }
 .editor-main label.full { margin-bottom: .8rem; }
-.editor-tabs { display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius-sm) var(--radius-sm) 0 0; padding: .45rem .7rem; background: var(--bg-soft); font-size: .82rem; font-weight: 600; }
 .code-area { font-family: var(--mono); font-size: .88rem; line-height: 1.6; border-radius: 0 0 var(--radius-sm) var(--radius-sm); min-height: 440px; }
 .preview-pane { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1.25rem; margin-top: 1rem; background: var(--bg-elev); }
 .editor-side .panel { padding: 1rem; }
