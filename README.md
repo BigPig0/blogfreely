@@ -3,23 +3,23 @@
 ## 地址
 
 * https://gitee.com/BigPig0/blogfreely
-* https://github.com/BigPig0/blogfreely（与 Gitee 同步推送）
+* https://github.com/BigPig0/blogfreely
 
 ## 说明
 
 单二进制的博客、评论与搜索平台，用 Go 编写，数据存 SQLite。一个可执行文件即可运行完整站点：模板、样式、脚本与语言包全部编译内嵌，无外部服务依赖。
 
-多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库）。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索。可从 WriteFreely（文章与联邦密钥）和 Artalk（评论）迁移历史数据。
+多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索。
 
 ## 功能
 
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
 * 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音）、标签、置顶等
-* 评论：按博客独立开关，审核/回复/删除，可从 Artalk 迁移
+* 评论：按博客独立开关，支持审核、回复与删除
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
-* 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature），actor 路径与 WriteFreely 兼容
+* 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
-* API：`/api/v1` 文章 CRUD 与 WriteFreely 兼容的集合接口，`Authorization: Bearer <API Token>` 鉴权
+* API：`/api/v1` 文章与集合接口，`Authorization: Bearer <API Token>` 鉴权
 * 界面：简体中文 / English，主题 default / dark / mono / paper / painkiller
 * 安全：argon2id 密码哈希（兼容 bcrypt 旧哈希）、CSRF 签名、会话过期清理、API Token 哈希存储
 
@@ -27,7 +27,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| `cmd/blogfreely` | 入口：`serve` / `init` / `migrate` / `version` 子命令 |
+| `cmd/blogfreely` | 入口：`serve` / `init` / `version` 子命令 |
 | `internal/app` | HTTP 路由与业务逻辑：公开页、认证、后台、评论、API、联邦、Feed、Newsletter |
 | `internal/config` | JSON 配置 + `BF_*` 环境变量，默认值与校验 |
 | `internal/db` | SQLite 打开与 schema（`schema.sql`，含版本表 `schema_meta`） |
@@ -51,7 +51,7 @@ make vet
 make run        # 编译并以 blogfreely.json 为配置启动
 ```
 
-Makefile 内固定 `GOMAXPROCS=1 go build -p 1` 串行编译，适配低内存机器；构建规则允许的 `make -j$(nproc)` 对该单目标无额外收益。
+Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。
 
 ## 快速开始
 
@@ -66,13 +66,6 @@ Makefile 内固定 `GOMAXPROCS=1 go build -p 1` 串行编译，适配低内存�
 
 数据目录默认 `./data`（SQLite 库与媒体文件）。跳过 `init` 时，首次访问 `/setup` 也可在网页上完成初始化。
 
-从旧系统迁移：
-
-```bash
-blogfreely migrate -from writefreely -db /path/to/writefreely.db [-keys 密钥目录] [-dry-run]
-blogfreely migrate -from artalk    -db /path/to/artalk.db    [-dry-run]
-```
-
 ## 配置说明
 
 配置来自 JSON 文件（`-config` 指定，默认 `blogfreely.json`，或环境变量 `$BF_CONFIG`）；文件缺失不报错，直接使用默认值。所有字段均有同名 `BF_*` 环境变量覆盖。管理员可在后台运行时修改的站点设置存于数据库，此文件仅为初始值。
@@ -83,7 +76,7 @@ blogfreely migrate -from artalk    -db /path/to/artalk.db    [-dry-run]
 | `base_url` | `http://127.0.0.1:8080` | 对外访问地址，必须 `http(s)://` 开头；决定 Cookie Secure、Feed 与联邦链接 |
 | `data_dir` | `./data` | 数据目录（SQLite、媒体文件） |
 | `db_path` | `data_dir/blogfreely.db` | SQLite 数据库路径 |
-| `site_name` / `site_description` | `Blogfreely` / … | 站点名称与描述（种子值，后台可改） |
+| `site_name` / `site_description` | `Blogfreely` / … | 站点名称与描述（初始值，可在后台修改） |
 | `default_language` | `zh-CN` | 界面默认语言（`zh-CN` / `en`） |
 | `session_days` | `30` | 登录会话有效期（天） |
 | `registration_open` | `false` | 是否开放注册 |
