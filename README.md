@@ -27,10 +27,11 @@
 
 | 模块 | 说明 |
 |---|---|
-| `cmd/blogfreely` | 入口：`serve` / `init` / `version` 子命令 |
+| `cmd/blogfreely` | 入口：`serve` / `init` / `backup` / `restore` / `standby` / `promote` / `version` 子命令 |
 | `internal/app` | HTTP 路由与业务逻辑：公开页、认证、后台、评论、API、联邦、Feed、Newsletter |
 | `internal/config` | JSON 配置 + `BF_*` 环境变量，默认值与校验 |
 | `internal/db` | SQLite 打开与 schema（`schema.sql`，含版本表 `schema_meta`） |
+| `internal/replica` | S3 快照复制（标准库 SigV4）、媒体同步、备节点拉取与恢复 |
 | `internal/store` | 数据访问层（`store/content.go`、`extras.go`） |
 | `internal/model` | 数据模型（User/Blog/Post/Comment/Media 等） |
 | `internal/markdown` | goldmark 渲染与拼音 slug |
@@ -99,6 +100,72 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。
 ```
 
 常用环境变量：`BF_CONFIG`、`BF_LISTEN`、`BF_BASE_URL`、`BF_DATA_DIR`、`BF_DB_PATH`、`BF_SITE_NAME`、`BF_DEFAULT_LANGUAGE`、`BF_REGISTRATION_OPEN`、`BF_BEHIND_PROXY`、`BF_SESSION_DAYS`、`BF_MAX_UPLOAD_MB`、`BF_SMTP_ENABLED/HOST/PORT/USERNAME/PASSWORD/FROM/FROM_NAME/TLS_MODE`、`BF_FEDERATION_ENABLED`、`BF_DEBUG=1`（调试日志）。
+
+## 备份与灾备
+
+内置 S3 快照复制，不依赖 Litestream、rclone 或 AWS SDK。主节点定时用 `VACUUM INTO` 生成一致性 SQLite 快照，上传快照与媒体后再写 `manifest.json`；备节点只主动拉取，不提供 HTTP 服务。因此故障机无需在线也能恢复。
+
+仅支持单主写入：同一时间只应有一个节点为 `primary`。切换前先停掉旧主节点，再在备节点执行 `promote`，避免两边同时上传。
+
+```json
+{
+  "backup": {
+    "enabled": true,
+    "role": "primary",
+    "interval_minutes": 5,
+    "poll_seconds": 30,
+    "retention": 14,
+    "s3": {
+      "endpoint": "https://s3.example.com",
+      "region": "us-east-1",
+      "bucket": "my-blog-backup",
+      "prefix": "blogfreely",
+      "access_key": "",
+      "secret_key": "",
+      "server_side_encryption": "",
+      "virtual_host": false
+    }
+  }
+}
+```
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `backup.enabled` | `false` | 是否启用复制 |
+| `backup.role` | `primary` | `primary` 上传；`standby` 只拉取 |
+| `backup.interval_minutes` | `5` | 主节点上传间隔（分钟） |
+| `backup.poll_seconds` | `30` | 备节点检查 manifest 的间隔（秒） |
+| `backup.retention` | `24` | 保留的数据库快照数量 |
+| `backup.s3.endpoint` | AWS 默认 | 兼容 S3 的服务地址；非回环地址必须为 `https` |
+| `backup.s3.prefix` | 空 | 对象键前缀 |
+| `backup.s3.server_side_encryption` | 空 | 上传时请求的加密方式，如 `AES256`；留空使用桶默认设置 |
+| `backup.s3.allow_insecure` | `false` | 允许可信内网使用 `http://` 端点 |
+| `backup.s3.virtual_host` | `false` | 使用 `bucket.host` 而非 `host/bucket`，IP 端点不支持 |
+
+凭据未写入配置时读取 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 和 `AWS_SESSION_TOKEN`；配置字段也可用 `BF_S3_ACCESS_KEY`、`BF_S3_SECRET_KEY` 等环境变量覆盖。
+
+常用命令：
+
+```bash
+# 主节点：serve 会按间隔自动上传；也可手动触发一次
+./blogfreely backup -config blogfreely.json
+
+# 备节点：持续拉取（backup.role 必须为 standby）
+./blogfreely standby -config blogfreely.json
+
+# 一次性恢复最新快照与媒体（重装后可先执行）
+./blogfreely restore -config blogfreely.json
+
+# 恢复指定快照，或强制覆盖本地库
+./blogfreely restore -config blogfreely.json -snapshot db/20260101T000000Z-abcdef123456.db
+./blogfreely restore -config blogfreely.json -force
+
+# 故障切换：先停旧主节点，再提升备节点
+./blogfreely promote -config blogfreely.json
+./blogfreely serve -config blogfreely.json
+```
+
+`promote` 会下载最新快照并校验，然后把配置中的 `backup.role` 改为 `primary`、`backup.enabled` 改为 `true`。恢复时会校验 SHA-256、执行 SQLite `integrity_check` 并确认 schema 版本。数据目录使用文件锁，同一目录不会被两个进程同时写入。
 
 ## 第三方
 
