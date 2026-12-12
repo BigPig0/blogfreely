@@ -32,6 +32,43 @@ type Federation struct {
 	Software string `json:"software"`
 }
 
+// S3 configures the object store used for database snapshots and media.
+// Credentials may be left empty when AWS_ACCESS_KEY_ID and
+// AWS_SECRET_ACCESS_KEY are set in the environment.
+type S3 struct {
+	Endpoint  string `json:"endpoint"`
+	Region    string `json:"region"`
+	Bucket    string `json:"bucket"`
+	Prefix    string `json:"prefix"`
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+	// ServerSideEncryption requests e.g. AES256 or aws:kms on uploads.
+	// Empty relies on the bucket's default encryption.
+	ServerSideEncryption string `json:"server_side_encryption"`
+	// AllowInsecure permits an http:// endpoint on a trusted private
+	// network. Public endpoints must use https.
+	AllowInsecure bool `json:"allow_insecure"`
+	// VirtualHost uses bucket.host instead of host/bucket. Most S3
+	// compatible services use path style, which is the default.
+	VirtualHost bool `json:"virtual_host"`
+}
+
+// Backup configures built-in snapshot replication to S3. A primary uploads
+// consistent snapshots and new media. A standby only downloads them and does
+// not run the HTTP application.
+type Backup struct {
+	Enabled bool `json:"enabled"`
+	// Role is "primary" or "standby".
+	Role string `json:"role"`
+	// IntervalMinutes controls how often a primary uploads.
+	IntervalMinutes int `json:"interval_minutes"`
+	// PollSeconds controls how often a standby checks for a new manifest.
+	PollSeconds int `json:"poll_seconds"`
+	// Retention is the number of database snapshots to keep.
+	Retention int `json:"retention"`
+	S3        S3  `json:"s3"`
+}
+
 // Config is the process-level configuration. Instance settings that admins
 // can change at runtime live in the database instead.
 type Config struct {
@@ -48,6 +85,7 @@ type Config struct {
 	BehindProxy      bool       `json:"behind_proxy"`
 	SMTP             SMTP       `json:"smtp"`
 	Federation       Federation `json:"federation"`
+	Backup           Backup     `json:"backup"`
 }
 
 // Default returns a configuration suitable for a local trial run.
@@ -111,6 +149,14 @@ func applyEnv(c *Config) {
 	set("BF_SMTP_FROM", &c.SMTP.From)
 	set("BF_SMTP_FROM_NAME", &c.SMTP.FromName)
 	set("BF_SMTP_TLS_MODE", &c.SMTP.TLSMode)
+	set("BF_BACKUP_ROLE", &c.Backup.Role)
+	set("BF_S3_ENDPOINT", &c.Backup.S3.Endpoint)
+	set("BF_S3_REGION", &c.Backup.S3.Region)
+	set("BF_S3_BUCKET", &c.Backup.S3.Bucket)
+	set("BF_S3_PREFIX", &c.Backup.S3.Prefix)
+	set("BF_S3_ACCESS_KEY", &c.Backup.S3.AccessKey)
+	set("BF_S3_SECRET_KEY", &c.Backup.S3.SecretKey)
+	set("BF_S3_SERVER_SIDE_ENCRYPTION", &c.Backup.S3.ServerSideEncryption)
 	if v, ok := os.LookupEnv("BF_SMTP_PORT"); ok {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.SMTP.Port = n
@@ -125,6 +171,9 @@ func applyEnv(c *Config) {
 	boolEnv("BF_FEDERATION_ENABLED", &c.Federation.Enabled)
 	boolEnv("BF_REGISTRATION_OPEN", &c.RegistrationOpen)
 	boolEnv("BF_BEHIND_PROXY", &c.BehindProxy)
+	boolEnv("BF_BACKUP_ENABLED", &c.Backup.Enabled)
+	boolEnv("BF_S3_VIRTUAL_HOST", &c.Backup.S3.VirtualHost)
+	boolEnv("BF_S3_ALLOW_INSECURE", &c.Backup.S3.AllowInsecure)
 	if v, ok := os.LookupEnv("BF_SESSION_DAYS"); ok {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.SessionDays = n
@@ -133,6 +182,21 @@ func applyEnv(c *Config) {
 	if v, ok := os.LookupEnv("BF_MAX_UPLOAD_MB"); ok {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.MaxUploadMB = n
+		}
+	}
+	if v, ok := os.LookupEnv("BF_BACKUP_INTERVAL_MINUTES"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.Backup.IntervalMinutes = n
+		}
+	}
+	if v, ok := os.LookupEnv("BF_BACKUP_POLL_SECONDS"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.Backup.PollSeconds = n
+		}
+	}
+	if v, ok := os.LookupEnv("BF_BACKUP_RETENTION"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.Backup.Retention = n
 		}
 	}
 }
@@ -174,6 +238,46 @@ func (c *Config) normalize() error {
 	}
 	if c.SMTP.Enabled && c.SMTP.Host == "" {
 		return errors.New("smtp.enabled is true but smtp.host is empty")
+	}
+	return c.Backup.normalize()
+}
+
+func (b *Backup) normalize() error {
+	b.Role = strings.ToLower(strings.TrimSpace(b.Role))
+	if b.Role == "" {
+		b.Role = "primary"
+	}
+	if b.Role != "primary" && b.Role != "standby" {
+		return fmt.Errorf("backup.role must be primary or standby, got %q", b.Role)
+	}
+	if b.IntervalMinutes <= 0 {
+		b.IntervalMinutes = 5
+	}
+	if b.PollSeconds <= 0 {
+		b.PollSeconds = 30
+	}
+	if b.PollSeconds < 5 {
+		b.PollSeconds = 5
+	}
+	if b.Retention <= 0 {
+		b.Retention = 24
+	}
+	b.S3.Prefix = strings.Trim(strings.TrimSpace(b.S3.Prefix), "/")
+	if b.S3.Prefix == "" {
+		b.S3.Prefix = "blogfreely"
+	}
+	if strings.TrimSpace(b.S3.Region) == "" {
+		b.S3.Region = "us-east-1"
+	}
+	b.S3.Endpoint = strings.TrimRight(strings.TrimSpace(b.S3.Endpoint), "/")
+	b.S3.ServerSideEncryption = strings.TrimSpace(b.S3.ServerSideEncryption)
+	if strings.EqualFold(b.S3.ServerSideEncryption, "none") {
+		b.S3.ServerSideEncryption = ""
+	} else if strings.EqualFold(b.S3.ServerSideEncryption, "aes256") {
+		b.S3.ServerSideEncryption = "AES256"
+	}
+	if b.Enabled && strings.TrimSpace(b.S3.Bucket) == "" {
+		return errors.New("backup.enabled is true but backup.s3.bucket is empty")
 	}
 	return nil
 }

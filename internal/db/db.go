@@ -4,6 +4,7 @@ package db
 import (
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -93,6 +94,58 @@ func migrate(database *sql.DB) error {
 		if _, err := database.Exec(`ALTER TABLE users ADD COLUMN max_blogs INTEGER NOT NULL DEFAULT 1`); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Verify opens path read-only and checks SQLite integrity and the presence of
+// Blogfreely's schema. It is used before a downloaded snapshot is promoted to
+// the live database.
+func Verify(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Set("_busy_timeout", "5000")
+	database, err := sql.Open("sqlite3", "file:"+abs+"?"+q.Encode())
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	rows, err := database.Query(`PRAGMA integrity_check`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	ok := false
+	for rows.Next() {
+		var result string
+		if err := rows.Scan(&result); err != nil {
+			return err
+		}
+		if result != "ok" {
+			return fmt.Errorf("integrity check: %s", result)
+		}
+		ok = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("integrity check returned no result")
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	var n int
+	if err := database.QueryRow(`SELECT count(*) FROM sqlite_master
+		WHERE type='table' AND name='schema_meta'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("snapshot is not a Blogfreely database")
 	}
 	return nil
 }

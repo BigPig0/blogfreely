@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"blogfreely/internal/app"
 	"blogfreely/internal/config"
 	"blogfreely/internal/db"
+	"blogfreely/internal/replica"
 	"blogfreely/internal/store"
 )
 
@@ -40,6 +43,14 @@ func run(args []string) error {
 		return cmdInit(args[1:])
 	case "migrate":
 		return cmdMigrate(args[1:])
+	case "backup":
+		return cmdBackup(args[1:])
+	case "restore":
+		return cmdRestore(args[1:])
+	case "standby":
+		return cmdStandby(args[1:])
+	case "promote":
+		return cmdPromote(args[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("blogfreely %s\n", version)
 		return nil
@@ -59,10 +70,18 @@ Usage:
   blogfreely serve   [-config blogfreely.json]
   blogfreely init    [-config blogfreely.json] -site NAME -username USER -email EMAIL -password PASS
   blogfreely migrate -from writefreely|artalk -db PATH [-config blogfreely.json]
+  blogfreely backup  [-config blogfreely.json]
+  blogfreely restore [-config blogfreely.json] [-snapshot KEY] [-force] [-media=true]
+  blogfreely standby [-config blogfreely.json]
+  blogfreely promote [-config blogfreely.json] [-no-restore] [-media=true]
   blogfreely version
 
 Configuration is read from the JSON file given by -config (default:
 $BF_CONFIG or blogfreely.json) and from BF_* environment variables.
+
+Replication is configured under "backup" in the JSON file. A primary runs
+"serve"; a standby runs "standby" with backup.role set to "standby". After a
+failure, stop the standby and run "promote" before starting "serve".
 `)
 }
 
@@ -80,6 +99,16 @@ func logger() *slog.Logger {
 		level = slog.LevelDebug
 	}
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+}
+
+// lockDataDir prevents two processes from writing the same data directory.
+// Backup is deliberately exempt: reading a WAL database for a snapshot is
+// safe while serve is running.
+func lockDataDir(cfg config.Config) (*db.FileLock, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+		return nil, err
+	}
+	return db.LockFile(filepath.Join(cfg.DataDir, "blogfreely.lock"))
 }
 
 func openApp(cfg config.Config, log *slog.Logger) (*app.App, *store.Store, error) {
@@ -104,7 +133,15 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Backup.Role == "standby" {
+		return errors.New("backup.role is standby: run 'blogfreely standby' instead of serve")
+	}
 	log := logger()
+	lock, err := lockDataDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
 	if err := os.MkdirAll(cfg.MediaDir(), 0o750); err != nil {
 		return fmt.Errorf("media dir: %w", err)
 	}
@@ -114,6 +151,21 @@ func cmdServe(args []string) error {
 	}
 	defer st.Close()
 	defer a.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	var wg sync.WaitGroup
+	if cfg.Backup.Enabled {
+		engine, err := replica.NewEngine(cfg, log)
+		if err != nil {
+			return err
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			engine.RunBackup(ctx, st.DB)
+		}()
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
@@ -132,17 +184,19 @@ func cmdServe(args []string) error {
 		}
 	}()
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case err := <-errCh:
+		stop()
+		wg.Wait()
 		return err
-	case s := <-sig:
-		log.Info("shutting down", "signal", s.String())
+	case <-ctx.Done():
+		log.Info("shutting down")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return srv.Shutdown(ctx)
+	err = srv.Shutdown(shutdownCtx)
+	wg.Wait()
+	return err
 }
 
 func cmdInit(args []string) error {
@@ -158,6 +212,11 @@ func cmdInit(args []string) error {
 		return err
 	}
 	log := logger()
+	lock, err := lockDataDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
 	a, st, err := openApp(cfg, log)
 	if err != nil {
 		return err
@@ -191,6 +250,11 @@ func cmdMigrate(args []string) error {
 		return err
 	}
 	log := logger()
+	lock, err := lockDataDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
 	a, st, err := openApp(cfg, log)
 	if err != nil {
 		return err
@@ -205,4 +269,154 @@ func cmdMigrate(args []string) error {
 	default:
 		return fmt.Errorf("unknown migration source %q", *from)
 	}
+}
+
+func cmdBackup(args []string) error {
+	fs := flag.NewFlagSet("backup", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Backup.Role != "primary" {
+		return errors.New("backup.role must be primary to upload a snapshot")
+	}
+	if _, err := os.Stat(cfg.DBPath); err != nil {
+		return fmt.Errorf("database %s: %w", cfg.DBPath, err)
+	}
+	log := logger()
+	engine, err := replica.NewEngine(cfg, log)
+	if err != nil {
+		return err
+	}
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	m, err := engine.Upload(ctx, database)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("snapshot uploaded: %s (%d bytes)\n", m.Latest.Key, m.Latest.Size)
+	return nil
+}
+
+func cmdRestore(args []string) error {
+	fs := flag.NewFlagSet("restore", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	force := fs.Bool("force", false, "restore even if the local snapshot is current")
+	media := fs.Bool("media", true, "download media files")
+	snapshot := fs.String("snapshot", "", "restore a specific snapshot key instead of the latest")
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	log := logger()
+	lock, err := lockDataDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	engine, err := replica.NewEngine(cfg, log)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+	defer cancel()
+	if *snapshot != "" {
+		if err := engine.RestoreSnapshot(ctx, *snapshot, *media); err != nil {
+			return err
+		}
+		fmt.Printf("restored snapshot: %s, media=%v\n", *snapshot, *media)
+		return nil
+	}
+	m, changed, err := engine.DownloadLatest(ctx, *media, *force)
+	if err != nil {
+		return err
+	}
+	if changed {
+		fmt.Printf("restored snapshot: %s (%d bytes), media=%v\n", m.Latest.Key, m.Latest.Size, *media)
+	} else {
+		fmt.Printf("already up to date: %s\n", m.Latest.Key)
+	}
+	return nil
+}
+
+func cmdStandby(args []string) error {
+	fs := flag.NewFlagSet("standby", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Backup.Role != "standby" {
+		return errors.New("backup.role must be standby to run the standby command")
+	}
+	log := logger()
+	lock, err := lockDataDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	engine, err := replica.NewEngine(cfg, log)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	log.Info("standby started", "poll_seconds", cfg.Backup.PollSeconds)
+	engine.RunStandby(ctx)
+	return nil
+}
+
+func cmdPromote(args []string) error {
+	fs := flag.NewFlagSet("promote", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	noRestore := fs.Bool("no-restore", false, "skip downloading the latest snapshot")
+	media := fs.Bool("media", true, "download media files")
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.Backup.S3.Bucket) == "" {
+		return errors.New("backup.s3.bucket is empty")
+	}
+	log := logger()
+	lock, err := lockDataDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	if !*noRestore {
+		engine, err := replica.NewEngine(cfg, log)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+		m, _, err := engine.DownloadLatest(ctx, *media, false)
+		cancel()
+		if err != nil {
+			return err
+		}
+		log.Info("latest snapshot ready", "snapshot", m.Latest.Key)
+	}
+	if err := db.Verify(cfg.DBPath); err != nil {
+		return fmt.Errorf("database is not ready to promote: %w", err)
+	}
+	cfg.Backup.Role = "primary"
+	if cfg.Backup.S3.Bucket != "" {
+		cfg.Backup.Enabled = true
+	}
+	if err := cfg.Save(*cfgPath); err != nil {
+		return fmt.Errorf("database is ready, but could not update %s: %w", *cfgPath, err)
+	}
+	fmt.Printf("promoted to primary; start with: blogfreely serve -config %s\n", *cfgPath)
+	return nil
 }
