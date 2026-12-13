@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,15 +289,108 @@ func (c Config) MediaDir() string { return filepath.Join(c.DataDir, "media") }
 // IsHTTPS reports whether cookies should carry the Secure flag.
 func (c Config) IsHTTPS() bool { return strings.HasPrefix(c.BaseURL, "https://") }
 
-// Save writes the config as indented JSON, creating parent directories.
-func (c Config) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+// SetBackupRole updates backup.role and backup.enabled in the JSON config
+// file while preserving every other field, including keys this version does
+// not know about. Environment overrides are not written to disk, except for
+// the bucket name, which is needed so the resulting file still validates.
+// The file is created if it does not exist and is always left with mode 0600.
+func SetBackupRole(path, role string, enabled bool, bucket string) error {
+	if path == "" {
+		return errors.New("config path is empty")
+	}
+	root := map[string]json.RawMessage{}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if len(bytes.TrimSpace(data)) > 0 {
+			if err := json.Unmarshal(data, &root); err != nil {
+				return fmt.Errorf("parse config %s: %w", path, err)
+			}
+		}
+	case errors.Is(err, os.ErrNotExist):
+	default:
 		return err
 	}
-	b, err := json.MarshalIndent(c, "", "  ")
+	if root == nil {
+		root = map[string]json.RawMessage{}
+	}
+
+	backup := map[string]json.RawMessage{}
+	if raw, ok := root["backup"]; ok && len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &backup); err != nil {
+			return fmt.Errorf("parse backup config %s: %w", path, err)
+		}
+	}
+	if backup == nil {
+		backup = map[string]json.RawMessage{}
+	}
+	roleJSON, _ := json.Marshal(role)
+	enabledJSON, _ := json.Marshal(enabled)
+	backup["role"] = roleJSON
+	backup["enabled"] = enabledJSON
+	if strings.TrimSpace(bucket) != "" {
+		s3 := map[string]json.RawMessage{}
+		if raw, ok := backup["s3"]; ok && len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &s3); err != nil {
+				return fmt.Errorf("parse backup.s3 config %s: %w", path, err)
+			}
+		}
+		if s3 == nil {
+			s3 = map[string]json.RawMessage{}
+		}
+		bucketJSON, _ := json.Marshal(bucket)
+		s3["bucket"] = bucketJSON
+		rawS3, err := json.Marshal(s3)
+		if err != nil {
+			return err
+		}
+		backup["s3"] = rawS3
+	}
+	rawBackup, err := json.Marshal(backup)
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	return os.WriteFile(path, b, 0o600)
+	root["backup"] = rawBackup
+
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".blogfreely-config-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		// Windows does not rename over an existing file. This fallback is
+		// only reached there; on Unix the rename above is atomic.
+		if removeErr := os.Remove(path); removeErr != nil {
+			return err
+		}
+		if err := os.Rename(tmpName, path); err != nil {
+			return err
+		}
+	}
+	_ = os.Chmod(path, 0o600)
+	return nil
 }

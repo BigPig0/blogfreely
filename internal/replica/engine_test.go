@@ -178,3 +178,75 @@ func (f *fakeS3) set(key string, data []byte) {
 	defer f.mu.Unlock()
 	f.objects[key] = data
 }
+
+func makeDB(t *testing.T, path, marker string) {
+	t.Helper()
+	database, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`INSERT INTO settings(key, value) VALUES('marker',?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, marker); err != nil {
+		database.Close()
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readMarker(t *testing.T, path string) string {
+	t.Helper()
+	database, err := db.OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	var value string
+	if err := database.QueryRow(`SELECT value FROM settings WHERE key='marker'`).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func TestInstallDBReplacesAtomicallyAndKeepsBackup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := replicaConfig(dir, "http://127.0.0.1:1")
+	engine, err := NewEngine(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeDB(t, cfg.DBPath, "old")
+	snapshot := filepath.Join(dir, "snapshot.db")
+	makeDB(t, snapshot, "new")
+
+	if err := engine.installDB(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMarker(t, cfg.DBPath); got != "new" {
+		t.Fatalf("live marker = %q, want new", got)
+	}
+	if got := readMarker(t, cfg.DBPath+".pre-replica"); got != "old" {
+		t.Fatalf("backup marker = %q, want old", got)
+	}
+	if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+		t.Fatal("snapshot was not moved into place")
+	}
+}
+
+func TestInstallDBFailureKeepsOldDatabase(t *testing.T) {
+	dir := t.TempDir()
+	cfg := replicaConfig(dir, "http://127.0.0.1:1")
+	engine, err := NewEngine(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeDB(t, cfg.DBPath, "old")
+
+	if err := engine.installDB(filepath.Join(dir, "missing.db")); err == nil {
+		t.Fatal("expected an error when the snapshot is missing")
+	}
+	if got := readMarker(t, cfg.DBPath); got != "old" {
+		t.Fatalf("live marker = %q, want old", got)
+	}
+}

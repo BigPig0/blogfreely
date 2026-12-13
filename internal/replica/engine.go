@@ -365,27 +365,81 @@ func removeDatabaseFiles(path string) {
 
 func (e *Engine) installDB(tmp string) error {
 	dbPath := e.cfg.DBPath
-	backup := dbPath + ".pre-replica"
-	suffixes := []string{"", "-wal", "-shm", "-journal"}
-	for _, suffix := range suffixes {
-		src := dbPath + suffix
-		if _, err := os.Stat(src); err == nil {
-			dst := backup + suffix
-			_ = os.Remove(dst)
-			if err := os.Rename(src, dst); err != nil {
-				return fmt.Errorf("move old database aside: %w", err)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dbPath); err == nil {
+		// Flush the old WAL first so the preserved copy is complete.
+		checkpointed := true
+		if err := db.Checkpoint(dbPath); err != nil {
+			checkpointed = false
+			e.log.Warn("could not checkpoint old database", "err", err)
+		}
+		backup := dbPath + ".pre-replica"
+		if err := preserveDatabase(dbPath, backup); err != nil {
+			return fmt.Errorf("preserve old database: %w", err)
+		}
+		if !checkpointed {
+			// The checkpoint failed, so the main file alone is incomplete.
+			// Keep the sidecars next to the rollback copy as well.
+			for _, suffix := range []string{"-wal", "-shm"} {
+				src := dbPath + suffix
+				if _, err := os.Stat(src); err != nil {
+					continue
+				}
+				_ = os.Remove(backup + suffix)
+				if err := copyFile(src, backup+suffix); err != nil {
+					return fmt.Errorf("preserve old database: %w", err)
+				}
 			}
 		}
 	}
-	if err := os.Rename(tmp, dbPath); err != nil {
-		// Best effort rollback.
-		for _, suffix := range suffixes {
-			src := backup + suffix
-			if _, statErr := os.Stat(src); statErr == nil {
-				_ = os.Rename(src, dbPath+suffix)
-			}
-		}
+	// These files belong to the old database. Leaving them next to the new
+	// file would let SQLite replay an unrelated WAL into it.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		_ = os.Remove(dbPath + suffix)
+	}
+	if err := replaceFile(tmp, dbPath); err != nil {
 		return fmt.Errorf("install snapshot: %w", err)
+	}
+	syncDir(filepath.Dir(dbPath))
+	_ = os.Chmod(dbPath, 0o600)
+	return nil
+}
+
+// preserveDatabase keeps a rollback copy of the old database. A hard link is
+// instant and does not create a window where the live database is missing.
+func preserveDatabase(src, dst string) error {
+	_ = os.Remove(dst)
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	return copyFile(src, dst)
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return err
 	}
 	return nil
 }

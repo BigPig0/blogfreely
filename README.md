@@ -163,9 +163,12 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。
 # 故障切换：先停旧主节点，再提升备节点
 ./blogfreely promote -config blogfreely.json
 ./blogfreely serve -config blogfreely.json
+
+# 确认要覆盖仍是 primary 的节点时才使用（会丢失上次快照之后的写入）
+./blogfreely promote -config blogfreely.json -force
 ```
 
-`promote` 会下载最新快照并校验，然后把配置中的 `backup.role` 改为 `primary`、`backup.enabled` 改为 `true`。恢复时会校验 SHA-256、执行 SQLite `integrity_check` 并确认 schema 版本。数据目录使用文件锁，同一目录不会被两个进程同时写入。
+`promote` 会下载最新快照并校验，然后把配置中的 `backup.role` 改为 `primary`、`backup.enabled` 改为 `true`；它只更新这两个字段（以及必要的桶名），保留配置文件里的其他内容和未知字段，也不会把环境变量里的密钥写回文件。为避免误操作，`promote` 要求 `backup.role` 为 `standby`，在仍为 `primary` 的节点上会拒绝执行；确认要强制覆盖时使用 `-force`。恢复时会校验 SHA-256、执行 SQLite `integrity_check`、`foreign_key_check`，并确认 schema 版本和关键表齐全。数据目录使用文件锁，同一目录不会被两个进程同时写入。
 
 ## 第三方
 

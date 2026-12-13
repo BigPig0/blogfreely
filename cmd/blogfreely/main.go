@@ -73,7 +73,7 @@ Usage:
   blogfreely backup  [-config blogfreely.json]
   blogfreely restore [-config blogfreely.json] [-snapshot KEY] [-force] [-media=true]
   blogfreely standby [-config blogfreely.json]
-  blogfreely promote [-config blogfreely.json] [-no-restore] [-media=true]
+  blogfreely promote [-config blogfreely.json] [-force] [-no-restore] [-media=true]
   blogfreely version
 
 Configuration is read from the JSON file given by -config (default:
@@ -290,7 +290,7 @@ func cmdBackup(args []string) error {
 	if err != nil {
 		return err
 	}
-	database, err := db.Open(cfg.DBPath)
+	database, err := db.OpenReadOnly(cfg.DBPath)
 	if err != nil {
 		return err
 	}
@@ -375,14 +375,25 @@ func cmdStandby(args []string) error {
 	return nil
 }
 
+func checkPromoteRole(role string, force bool) error {
+	if role != "standby" && !force {
+		return errors.New("backup.role is not standby: refusing to overwrite a primary node (use -force only if you are sure)")
+	}
+	return nil
+}
+
 func cmdPromote(args []string) error {
 	fs := flag.NewFlagSet("promote", flag.ExitOnError)
 	cfgPath := configPath(fs)
 	noRestore := fs.Bool("no-restore", false, "skip downloading the latest snapshot")
 	media := fs.Bool("media", true, "download media files")
+	force := fs.Bool("force", false, "promote even if backup.role is not standby")
 	_ = fs.Parse(args)
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
+		return err
+	}
+	if err := checkPromoteRole(cfg.Backup.Role, *force); err != nil {
 		return err
 	}
 	if strings.TrimSpace(cfg.Backup.S3.Bucket) == "" {
@@ -410,11 +421,7 @@ func cmdPromote(args []string) error {
 	if err := db.Verify(cfg.DBPath); err != nil {
 		return fmt.Errorf("database is not ready to promote: %w", err)
 	}
-	cfg.Backup.Role = "primary"
-	if cfg.Backup.S3.Bucket != "" {
-		cfg.Backup.Enabled = true
-	}
-	if err := cfg.Save(*cfgPath); err != nil {
+	if err := config.SetBackupRole(*cfgPath, "primary", true, cfg.Backup.S3.Bucket); err != nil {
 		return fmt.Errorf("database is ready, but could not update %s: %w", *cfgPath, err)
 	}
 	fmt.Printf("promoted to primary; start with: blogfreely serve -config %s\n", *cfgPath)

@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestBackupDefaults(t *testing.T) {
 	cfg := Default()
@@ -57,5 +62,94 @@ func TestBackupValidation(t *testing.T) {
 	}
 	if cfg.Backup.S3.ServerSideEncryption != "AES256" {
 		t.Fatalf("sse = %q", cfg.Backup.S3.ServerSideEncryption)
+	}
+}
+
+func TestSetBackupRolePreservesOtherFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "blogfreely.json")
+	original := `{
+  "listen": "127.0.0.1:8080",
+  "unknown_future": {"a": 1},
+  "backup": {
+    "interval_minutes": 7,
+    "future_flag": true,
+    "s3": {"bucket": "bucket", "prefix": "blog"}
+  }
+}`
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetBackupRole(path, "primary", true, "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	if string(root["listen"]) != `"127.0.0.1:8080"` {
+		t.Fatalf("listen changed: %s", root["listen"])
+	}
+	if _, ok := root["unknown_future"]; !ok {
+		t.Fatal("unknown top-level field was dropped")
+	}
+	var backup map[string]json.RawMessage
+	if err := json.Unmarshal(root["backup"], &backup); err != nil {
+		t.Fatal(err)
+	}
+	if string(backup["role"]) != `"primary"` || string(backup["enabled"]) != `true` {
+		t.Fatalf("role/enabled = %s/%s", backup["role"], backup["enabled"])
+	}
+	if string(backup["interval_minutes"]) != `7` {
+		t.Fatalf("interval = %s", backup["interval_minutes"])
+	}
+	if _, ok := backup["future_flag"]; !ok {
+		t.Fatal("unknown backup field was dropped")
+	}
+	if _, ok := backup["s3"]; !ok {
+		t.Fatal("s3 settings were dropped")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestSetBackupRoleCreatesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "blogfreely.json")
+	if err := SetBackupRole(path, "primary", true, "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Backup.Role != "primary" || !cfg.Backup.Enabled {
+		t.Fatalf("role/enabled = %q/%v", cfg.Backup.Role, cfg.Backup.Enabled)
+	}
+}
+
+func TestSetBackupRoleRejectsInvalidJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blogfreely.json")
+	original := []byte("{not json")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetBackupRole(path, "primary", true, "bucket"); err == nil {
+		t.Fatal("expected parse error")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(original) {
+		t.Fatalf("file changed after error: %s", after)
 	}
 }
