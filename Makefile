@@ -4,7 +4,7 @@ TAGS    ?= libsqlite3
 BIN     ?= blogfreely
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build test vet run clean
+.PHONY: all build test vet cover run clean
 
 all: build
 
@@ -17,9 +17,13 @@ test:
 vet:
 	GOMAXPROCS=1 $(GO) vet -tags $(TAGS) ./...
 
+cover:
+	GOMAXPROCS=1 $(GO) test -p 1 -tags $(TAGS) -coverprofile=coverage.out ./...
+	$(GO) tool cover -func=coverage.out | tail -n 1
+
 run: build
 	./$(BIN) serve -config blogfreely.json
 
 clean:
-	rm -f $(BIN)
+	rm -f $(BIN) coverage.out
 	rm -rf dist

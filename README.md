@@ -49,10 +49,11 @@
 make build      # 产出单二进制 ./blogfreely，版本号取自 git describe
 make test
 make vet
+make cover      # 运行测试并输出总覆盖率
 make run        # 编译并以 blogfreely.json 为配置启动
 ```
 
-Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。
+Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/ci.yml` 会在每次推送和 PR 上执行格式检查、`go vet`、`go test -race` 与构建；推送 `v*` 标签时额外发布 linux/amd64 二进制及 SHA-256。
 
 ## 快速开始
 
@@ -69,7 +70,7 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。
 
 ## 配置说明
 
-配置来自 JSON 文件（`-config` 指定，默认 `blogfreely.json`，或环境变量 `$BF_CONFIG`）；文件缺失不报错，直接使用默认值。所有字段均有同名 `BF_*` 环境变量覆盖。管理员可在后台运行时修改的站点设置存于数据库，此文件仅为初始值。
+配置来自 JSON 文件（`-config` 指定，默认 `blogfreely.json`，或环境变量 `$BF_CONFIG`）；文件缺失不报错，直接使用默认值。常用字段可用同名 `BF_*` 环境变量覆盖（完整列表见 `internal/config/config.go` 的 `applyEnv`）；嵌套字段采用扁平命名，例如 `backup.s3.bucket` 对应 `BF_S3_BUCKET`。管理员可在后台运行时修改的站点设置存于数据库，此文件仅为初始值。
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|

@@ -1,0 +1,380 @@
+package store
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"blogfreely/internal/db"
+	"blogfreely/internal/model"
+)
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	database, err := db.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := New(database)
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func testUser(t *testing.T, st *Store, username string) *model.User {
+	t.Helper()
+	u := &model.User{
+		Username: username, Email: username + "@example.com",
+		PasswordHash: "hash", DisplayName: username, Role: "author",
+		Status: "active", Language: "en",
+	}
+	id, err := st.CreateUser(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.ID = id
+	return u
+}
+
+func testBlog(t *testing.T, st *Store, ownerID int64, alias string) *model.Blog {
+	t.Helper()
+	b := &model.Blog{OwnerID: ownerID, Alias: alias, Title: alias, Language: "en"}
+	id, err := st.CreateBlog(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ID = id
+	return b
+}
+
+func TestUserLifecycle(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "alice")
+
+	if _, err := st.CreateUser(&model.User{
+		Username: "alice", Email: "other@example.com", PasswordHash: "hash",
+	}); err == nil {
+		t.Fatal("expected a duplicate username error")
+	}
+
+	for name, got := range map[string]*model.User{
+		"username": mustUser(st.UserByUsername("alice")),
+		"email":    mustUser(st.UserByEmail("alice@example.com")),
+		"login":    mustUser(st.UserByLogin("alice")),
+		"id":       mustUser(st.UserByID(u.ID)),
+	} {
+		if got == nil || got.ID != u.ID {
+			t.Fatalf("%s lookup returned %+v", name, got)
+		}
+	}
+	if got := mustUser(st.UserByLogin("alice@example.com")); got.ID != u.ID {
+		t.Fatal("login lookup by email failed")
+	}
+	if n, err := st.CountUsers(); err != nil || n != 1 {
+		t.Fatalf("CountUsers = %d, %v", n, err)
+	}
+
+	if err := st.UpdateUserProfile(u.ID, "Alice", "alice2@example.com", "zh-CN"); err != nil {
+		t.Fatal(err)
+	}
+	updated := mustUser(st.UserByID(u.ID))
+	if updated.DisplayName != "Alice" || updated.Email != "alice2@example.com" || updated.Language != "zh-CN" {
+		t.Fatalf("profile = %+v", updated)
+	}
+	if err := st.SetPassword(u.ID, "newhash"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustUser(st.UserByID(u.ID)).PasswordHash; got != "newhash" {
+		t.Fatalf("password = %q", got)
+	}
+	if err := st.SetUserRoleStatus(u.ID, "admin", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	updated = mustUser(st.UserByID(u.ID))
+	if updated.Role != "admin" || updated.Status != "disabled" {
+		t.Fatalf("role/status = %q/%q", updated.Role, updated.Status)
+	}
+	if err := st.SetUserBlogPolicy(u.ID, true, 3); err != nil {
+		t.Fatal(err)
+	}
+	updated = mustUser(st.UserByID(u.ID))
+	if !updated.CanCreateBlogs || updated.MaxBlogs != 3 {
+		t.Fatalf("policy = %v/%d", updated.CanCreateBlogs, updated.MaxBlogs)
+	}
+	if err := st.SetEmailVerified(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !mustUser(st.UserByID(u.ID)).EmailVerified {
+		t.Fatal("email is still unverified")
+	}
+	st.TouchLogin(u.ID)
+	if mustUser(st.UserByID(u.ID)).LastLoginAt == "" {
+		t.Fatal("last_login_at was not set")
+	}
+	users, err := st.ListUsers()
+	if err != nil || len(users) != 1 {
+		t.Fatalf("ListUsers = %d, %v", len(users), err)
+	}
+	if err := st.DeleteUser(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st.CountUsers(); n != 0 {
+		t.Fatalf("users remain: %d", n)
+	}
+}
+
+func mustUser(u *model.User, err error) *model.User {
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
+func TestSettings(t *testing.T) {
+	st := newTestStore(t)
+	if got := st.Setting("missing", "fallback"); got != "fallback" {
+		t.Fatalf("default = %q", got)
+	}
+	if err := st.SetSetting("site_name", "Blog"); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Setting("site_name", ""); got != "Blog" {
+		t.Fatalf("setting = %q", got)
+	}
+	if err := st.SetSettings(map[string]string{"comments_enabled": "0", "page_size": "25"}); err != nil {
+		t.Fatal(err)
+	}
+	if st.BoolSetting("comments_enabled", true) {
+		t.Fatal("comments_enabled should be false")
+	}
+	if got := st.IntSetting("page_size", 10); got != 25 {
+		t.Fatalf("page_size = %d", got)
+	}
+	if got := st.IntSetting("missing_int", 7); got != 7 {
+		t.Fatalf("default int = %d", got)
+	}
+	all, err := st.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all["site_name"] != "Blog" || all["comments_enabled"] != "0" {
+		t.Fatalf("settings = %v", all)
+	}
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestSessionsAndTokens(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "bob")
+	token := "session-token"
+	sess := &model.Session{
+		TokenHash: hashToken(token), UserID: u.ID, CSRFToken: "csrf",
+		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	}
+	if err := st.CreateSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	got, gotUser, err := st.SessionWithUser(hashToken(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CSRFToken != "csrf" || gotUser.ID != u.ID {
+		t.Fatalf("session = %+v user = %+v", got, gotUser)
+	}
+	if err := st.DeleteSession(hashToken(token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SessionWithUser(hashToken(token)); err == nil {
+		t.Fatal("deleted session still resolves")
+	}
+
+	if err := st.CreateToken(u.ID, "reset_password", hashToken("reset"), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := st.PeekToken(hashToken("reset"), "reset_password"); err != nil || id != u.ID {
+		t.Fatalf("peek = %d, %v", id, err)
+	}
+	if id, err := st.ConsumeToken(hashToken("reset"), "reset_password"); err != nil || id != u.ID {
+		t.Fatalf("consume = %d, %v", id, err)
+	}
+	if _, err := st.ConsumeToken(hashToken("reset"), "reset_password"); err == nil {
+		t.Fatal("token was not single-use")
+	}
+
+	if err := st.CreateAPIToken(u.ID, "cli", hashToken("api")); err != nil {
+		t.Fatal(err)
+	}
+	apiUser, err := st.UserByAPIToken(hashToken("api"))
+	if err != nil || apiUser.ID != u.ID {
+		t.Fatalf("api user = %+v, %v", apiUser, err)
+	}
+	tokens, err := st.ListAPITokens(u.ID)
+	if err != nil || len(tokens) != 1 || tokens[0]["name"] != "cli" {
+		t.Fatalf("tokens = %v, %v", tokens, err)
+	}
+	if err := st.DeleteAPIToken(u.ID, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UserByAPIToken(hashToken("api")); err == nil {
+		t.Fatal("deleted API token still resolves")
+	}
+}
+
+func TestBlogPostCommentsAndSearch(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "carol")
+	blog := testBlog(t, st, u.ID, "carol-blog")
+
+	if got, err := st.BlogByAlias("carol-blog"); err != nil || got.ID != blog.ID {
+		t.Fatalf("BlogByAlias = %+v, %v", got, err)
+	}
+	if got, err := st.BlogByID(blog.ID); err != nil || got.Alias != "carol-blog" {
+		t.Fatalf("BlogByID = %+v, %v", got, err)
+	}
+	blogs, err := st.BlogsByOwner(u.ID)
+	if err != nil || len(blogs) != 1 {
+		t.Fatalf("BlogsByOwner = %d, %v", len(blogs), err)
+	}
+	blog.Description = "updated"
+	if err := st.UpdateBlog(blog); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.BlogByID(blog.ID); got.Description != "updated" {
+		t.Fatalf("description = %q", got.Description)
+	}
+
+	p := &model.Post{
+		BlogID: blog.ID, AuthorID: u.ID, Slug: "hello-world", Title: "Hello world",
+		Summary: "intro", ContentMD: "# Hello", ContentHTML: "<h1>Hello</h1>",
+		ContentText: "Hello there, this is searchable text.", Status: "published",
+	}
+	if _, err := st.CreatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	if !st.SlugExists(blog.ID, "hello-world", 0) {
+		t.Fatal("SlugExists = false")
+	}
+	if st.SlugExists(blog.ID, "hello-world", p.ID) {
+		t.Fatal("SlugExists should ignore the post itself")
+	}
+	got, err := st.PostBySlug("carol-blog", "hello-world")
+	if err != nil || got.ID != p.ID || got.BlogAlias != "carol-blog" {
+		t.Fatalf("PostBySlug = %+v, %v", got, err)
+	}
+	if err := st.SetPostTags(p.ID, []string{"Go", "SQLite"}); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := st.TagsForPost(p.ID)
+	if err != nil || len(tags) != 2 || tags[0] != "Go" {
+		t.Fatalf("tags = %v, %v", tags, err)
+	}
+	if posts, err := st.ListPosts(blog.ID, "published", 0, 0, 10); err != nil || len(posts) != 1 {
+		t.Fatalf("ListPosts = %d, %v", len(posts), err)
+	}
+	if n, err := st.CountPosts(blog.ID, "published", 0); err != nil || n != 1 {
+		t.Fatalf("CountPosts = %d, %v", n, err)
+	}
+	results, err := st.SearchBlog("Hello", blog.ID, 10)
+	if err != nil || len(results) != 1 {
+		t.Fatalf("SearchBlog = %d, %v", len(results), err)
+	}
+	if got, err := st.CountAll("posts"); err != nil || got != 1 {
+		t.Fatalf("CountAll(posts) = %d, %v", got, err)
+	}
+	if _, err := st.CountAll("users; DROP TABLE users"); err == nil {
+		t.Fatal("CountAll accepted an invalid table")
+	}
+
+	c := &model.Comment{
+		PostID: p.ID, AuthorName: "Visitor", AuthorEmail: "v@example.com",
+		Content: "<p>Nice</p>", Status: "pending",
+	}
+	id, err := st.CreateComment(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ID = id
+	if got, err := st.CommentByID(id); err != nil || got.Content != "<p>Nice</p>" {
+		t.Fatalf("CommentByID = %+v, %v", got, err)
+	}
+	if _, err := st.ApprovedCommentsForPost(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.CountComments("pending"); err != nil || n != 1 {
+		t.Fatalf("CountComments = %d, %v", n, err)
+	}
+	if err := st.SetCommentStatus(id, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := st.ApprovedCommentsForPost(p.ID)
+	if err != nil || len(approved) != 1 {
+		t.Fatalf("approved = %d, %v", len(approved), err)
+	}
+	if err := st.DeleteComment(id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFollowMediaAndSubscribers(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "dave")
+	blog := testBlog(t, st, u.ID, "dave-blog")
+
+	if err := st.FollowBlog(u.ID, blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.IsFollowing(u.ID, blog.ID); err != nil || !ok {
+		t.Fatalf("IsFollowing = %v, %v", ok, err)
+	}
+	if ids, err := st.FollowedBlogIDs(u.ID); err != nil || len(ids) != 1 {
+		t.Fatalf("FollowedBlogIDs = %v, %v", ids, err)
+	}
+	if blogs, err := st.ListFollowedBlogs(u.ID); err != nil || len(blogs) != 1 {
+		t.Fatalf("ListFollowedBlogs = %d, %v", len(blogs), err)
+	}
+	if err := st.UnfollowBlog(u.ID, blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := st.IsFollowing(u.ID, blog.ID); ok {
+		t.Fatal("still following after unfollow")
+	}
+
+	m := &model.Media{
+		UploaderID: u.ID, Filename: "pic.png", MIME: "image/png",
+		Size: 123, Path: "2026/01/pic.png",
+	}
+	mid, err := st.CreateMedia(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.MediaByID(mid); err != nil || got.Filename != "pic.png" {
+		t.Fatalf("MediaByID = %+v, %v", got, err)
+	}
+	if n, err := st.CountMediaByUploader(u.ID); err != nil || n != 1 {
+		t.Fatalf("CountMediaByUploader = %d, %v", n, err)
+	}
+	if deleted, err := st.DeleteMedia(mid); err != nil || deleted.Path != "2026/01/pic.png" {
+		t.Fatalf("DeleteMedia = %+v, %v", deleted, err)
+	}
+
+	if _, _, created, err := st.UpsertSubscriber("sub@example.com", "Sub", hashToken("sub")); err != nil || !created {
+		t.Fatalf("UpsertSubscriber = %v, %v", created, err)
+	}
+	if _, _, created, err := st.UpsertSubscriber("sub@example.com", "Sub", hashToken("sub")); err != nil || created {
+		t.Fatalf("second UpsertSubscriber created = %v, %v", created, err)
+	}
+	if email, err := st.ConfirmSubscriber(hashToken("sub")); err != nil || email != "sub@example.com" {
+		t.Fatalf("ConfirmSubscriber = %q, %v", email, err)
+	}
+	if got, err := st.CountSubscribers("confirmed"); err != nil || got != 1 {
+		t.Fatalf("confirmed subscribers = %d, %v", got, err)
+	}
+	if email, err := st.Unsubscribe(hashToken("sub")); err != nil || email != "sub@example.com" {
+		t.Fatalf("Unsubscribe = %q, %v", email, err)
+	}
+}
