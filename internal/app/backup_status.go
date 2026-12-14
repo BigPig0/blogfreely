@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"blogfreely/internal/remotepull"
 )
 
 // BackupView is the read-only replication summary shown in the admin area.
@@ -30,6 +32,16 @@ type BackupView struct {
 	LastErrorAt   time.Time
 	AppliedKey    string
 	AppliedAt     time.Time
+
+	// Remote pull/push (admin UI actions).
+	SyncRemoteURL  string
+	HasSyncToken   bool
+	Job            SyncJob
+	RestoreMode    bool
+	RestoreToken   string
+	StagedSnapshot int64
+	StagedMedia    int64
+	AppliedSHA     string
 }
 
 type replicaState struct {
@@ -71,6 +83,18 @@ func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
 			view.LastErrorAt = state.LastErrorAt
 		}
 	}
+	view.SyncRemoteURL = a.store.Setting("sync_remote_url", "")
+	view.HasSyncToken = a.store.Setting("sync_remote_token", "") != ""
+	view.RestoreMode = a.store.Setting("restore_mode", "0") == "1"
+	view.RestoreToken = a.store.Setting("sync_restore_token", "")
+	view.StagedSnapshot = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "snapshot.part"))
+	view.StagedMedia = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "media.part"))
+	view.AppliedSHA = remotepull.AppliedSHA(a.cfg.DataDir)
+
+	a.jobMu.Lock()
+	view.Job = a.syncJob
+	a.jobMu.Unlock()
+
 	a.render(w, r, 200, "admin_backup", &Page{
 		Title:  a.i18n.T(currentLang(r), "admin.backup"),
 		User:   u,

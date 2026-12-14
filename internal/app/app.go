@@ -25,6 +25,7 @@ import (
 	"blogfreely/internal/mailer"
 	"blogfreely/internal/markdown"
 	"blogfreely/internal/model"
+	"blogfreely/internal/remotepush"
 	"blogfreely/internal/security"
 	"blogfreely/internal/store"
 )
@@ -53,6 +54,28 @@ type App struct {
 	sendMu  sync.Mutex
 	fetcher *federation.Fetcher
 	client  *http.Client
+
+	// backup/restore coordination. swapMu guards the database file swap;
+	// jobMu only guards the job bookkeeping, so status polling never
+	// contends with a swap.
+	swapMu               sync.Mutex
+	jobMu                sync.Mutex
+	syncJob              SyncJob
+	restoreMu            sync.Mutex
+	restoreReceiver      *remotepush.Receiver
+	restoreReceiverToken string
+}
+
+// SyncJob tracks the background pull/push started from the admin UI.
+type SyncJob struct {
+	Running  bool      `json:"running"`
+	Kind     string    `json:"kind"` // pull | push
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	Done     bool      `json:"done"`
+	OK       bool      `json:"ok"`
+	Summary  string    `json:"summary"`
+	Error    string    `json:"error,omitempty"`
 }
 
 // New builds an App and starts its background workers.
@@ -184,6 +207,10 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/newsletters/{id}/send", a.adminNewsletterSend)
 	mux.HandleFunc("POST /admin/newsletters/{id}/delete", a.adminNewsletterDelete)
 	mux.HandleFunc("GET /admin/backup", a.adminBackup)
+	mux.HandleFunc("POST /admin/backup/pull", a.adminSyncPull)
+	mux.HandleFunc("POST /admin/backup/push", a.adminSyncPush)
+	mux.HandleFunc("POST /admin/backup/restore-mode", a.adminRestoreMode)
+	mux.HandleFunc("GET /admin/backup/sync-status.json", a.adminSyncStatus)
 	mux.HandleFunc("GET /admin/settings", a.adminSettings)
 	mux.HandleFunc("POST /admin/settings", a.adminSettingsSave)
 
@@ -234,6 +261,13 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/export/media", a.exportMedia)
 	mux.HandleFunc("GET /api/v1/export/media-inventory", a.exportMediaInventory)
 	mux.HandleFunc("GET /api/v1/export/media/file", a.exportMediaFile)
+
+	// Replica import. Only reachable while restore mode is on (admin
+	// setting); the backup site pushes a restore through it.
+	mux.HandleFunc("GET /api/v1/import/status", a.importGate)
+	mux.HandleFunc("POST /api/v1/import/stage", a.importGate)
+	mux.HandleFunc("POST /api/v1/import/commit", a.importGate)
+	mux.HandleFunc("POST /api/v1/import/abort", a.importGate)
 
 	// Media.
 	mux.HandleFunc("GET /media/{path...}", a.media)

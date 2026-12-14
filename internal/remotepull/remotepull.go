@@ -66,12 +66,33 @@ func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 	if err := o.validate(); err != nil {
 		return result, err
 	}
+	sha, size, media, err := Fetch(ctx, o, log)
+	if err != nil {
+		return result, err
+	}
+	result.SnapshotSHA, result.Bytes, result.MediaFiles = sha, size, media
+	changed, err := ApplyStaged(o, sha, log)
+	if err != nil {
+		return result, err
+	}
+	result.Changed = changed
+	return result, nil
+}
+
+// Fetch downloads the remote snapshot and media into staging locations and
+// verifies them, but leaves the live database untouched. The snapshot is
+// staged next to the target database (pull-snapshot.part); apply it with
+// ApplyStaged or swap it in place.
+func Fetch(ctx context.Context, o Options, log *slog.Logger) (sha string, size int64, mediaFiles int, err error) {
+	if err := o.validate(); err != nil {
+		return "", 0, 0, err
+	}
 	client := &http.Client{}
 	base := strings.TrimRight(o.BaseURL, "/")
 
 	for _, dir := range []string{filepath.Dir(o.DBPath), o.MediaDir, o.DataDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return result, err
+			return "", 0, 0, err
 		}
 	}
 
@@ -79,29 +100,32 @@ func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 	// Download next to the target database so the final rename is atomic
 	// within one filesystem.
 	snapPath := filepath.Join(filepath.Dir(o.DBPath), "pull-snapshot.part")
-	sha, size, err := downloadResumable(ctx, client,
+	sha, size, err = downloadResumable(ctx, client,
 		base+"/api/v1/export/snapshot", o.Token, snapPath)
 	if err != nil {
-		return result, fmt.Errorf("download snapshot: %w", err)
+		return "", 0, 0, fmt.Errorf("download snapshot: %w", err)
 	}
-	result.SnapshotSHA, result.Bytes = sha, size
-	defer os.Remove(snapPath)
-
 	if err := db.Verify(snapPath); err != nil {
-		return result, fmt.Errorf("verify snapshot: %w", err)
+		return "", 0, 0, fmt.Errorf("verify snapshot: %w", err)
 	}
 
 	// ---- media (incremental) ----
-	files, err := pullMediaIncremental(ctx, client, base, o.Token, o.MediaDir, log)
+	mediaFiles, err = pullMediaIncremental(ctx, client, base, o.Token, o.MediaDir, log)
 	if err != nil {
-		return result, fmt.Errorf("download media: %w", err)
+		return "", 0, 0, fmt.Errorf("download media: %w", err)
 	}
-	result.MediaFiles = files
+	return sha, size, mediaFiles, nil
+}
 
-	// ---- apply ----
+// ApplyStaged replaces the local database with the staged snapshot from a
+// previous Fetch (identified by its SHA-256) and records the applied state.
+// It takes the data lock, so it must not run while serve or standby holds
+// it; the in-server pull job swaps the database in process instead.
+func ApplyStaged(o Options, sha string, log *slog.Logger) (changed bool, err error) {
+	snapPath := filepath.Join(filepath.Dir(o.DBPath), "pull-snapshot.part")
 	lock, err := db.LockFile(o.DBPath + ".lock")
 	if err != nil {
-		return result, err
+		return false, err
 	}
 	defer lock.Unlock()
 
@@ -109,48 +133,50 @@ func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 	if err != nil {
 		log.Warn("ignoring unreadable pull state", "err", err)
 	}
-	changed := state.AppliedSHA != sha
-	if changed {
-		previous := o.DBPath + ".pre-replica"
-		if err := os.Remove(previous); err != nil && !os.IsNotExist(err) {
-			return result, err
-		}
-		if _, err := os.Stat(o.DBPath); err == nil {
-			if err := os.Rename(o.DBPath, previous); err != nil {
-				return result, err
-			}
-		}
-		applied := filepath.Join(filepath.Dir(snapPath), "applied.db")
-		if err := os.Rename(snapPath, applied); err != nil {
-			return result, err
-		}
-		if err := os.Rename(applied, o.DBPath); err != nil {
-			return result, err
-		}
-		// db.Verify opened the snapshot, leaving WAL companions behind.
+	if state.AppliedSHA == sha {
+		// already applied; drop the staged copy
+		_ = os.Remove(snapPath)
 		_ = os.Remove(snapPath + "-wal")
 		_ = os.Remove(snapPath + "-shm")
-		// The applied snapshot carries the remote's settings table. Keep
-		// this replica's own pull configuration so the next run still knows
-		// where to fetch from.
-		if err := keepPullSettings(o); err != nil {
-			log.Warn("could not restore pull settings", "err", err)
-		}
-		log.Info("applied remote snapshot", "sha256", sha, "bytes", size, "media", files)
-	} else {
-		log.Info("already up to date", "sha256", sha, "media", files)
+		log.Info("already up to date", "sha256", sha)
+		return false, nil
 	}
-	result.Changed = changed
 
-	if err := writeState(o.DataDir, pullState{AppliedSHA: sha, AppliedAt: time.Now().UTC()}); err != nil {
-		return result, err
+	previous := o.DBPath + ".pre-replica"
+	if err := os.Remove(previous); err != nil && !os.IsNotExist(err) {
+		return false, err
 	}
-	return result, nil
+	if _, err := os.Stat(o.DBPath); err == nil {
+		if err := os.Rename(o.DBPath, previous); err != nil {
+			return false, err
+		}
+	}
+	applied := filepath.Join(filepath.Dir(snapPath), "applied.db")
+	if err := os.Rename(snapPath, applied); err != nil {
+		return false, err
+	}
+	if err := os.Rename(applied, o.DBPath); err != nil {
+		return false, err
+	}
+	// db.Verify opened the snapshot, leaving WAL companions behind.
+	_ = os.Remove(snapPath + "-wal")
+	_ = os.Remove(snapPath + "-shm")
+	// The applied snapshot carries the remote's settings table. Keep
+	// this replica's own pull configuration so the next run still knows
+	// where to fetch from.
+	if err := RestorePullSettings(o); err != nil {
+		log.Warn("could not restore pull settings", "err", err)
+	}
+	if err := WriteAppliedState(o.DataDir, sha); err != nil {
+		return true, err
+	}
+	log.Info("applied remote snapshot", "sha256", sha)
+	return true, nil
 }
 
-// keepPullSettings writes sync_remote_url and sync_remote_token back into
-// the freshly applied database.
-func keepPullSettings(o Options) error {
+// RestorePullSettings writes sync_remote_url and sync_remote_token back
+// into the freshly applied database.
+func RestorePullSettings(o Options) error {
 	database, err := db.Open(o.DBPath) // idempotent migrations
 	if err != nil {
 		return err
@@ -159,6 +185,21 @@ func keepPullSettings(o Options) error {
 	_, err = database.Exec(`INSERT INTO settings (key, value) VALUES ('sync_remote_url', ?), ('sync_remote_token', ?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, o.BaseURL, o.Token)
 	return err
+}
+
+// WriteAppliedState records the SHA-256 of the snapshot applied last.
+func WriteAppliedState(dataDir, sha string) error {
+	return writeState(dataDir, pullState{AppliedSHA: sha, AppliedAt: time.Now().UTC()})
+}
+
+// AppliedSHA returns the SHA-256 of the last snapshot applied locally, or
+// an empty string when nothing has been applied yet.
+func AppliedSHA(dataDir string) string {
+	state, err := readState(dataDir)
+	if err != nil {
+		return ""
+	}
+	return state.AppliedSHA
 }
 
 // downloadResumable fetches url, continuing an earlier partial download in

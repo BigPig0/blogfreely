@@ -34,6 +34,12 @@ type ReceiverConfig struct {
 	DataDir  string
 	DBPath   string
 	MediaDir string
+	// Swap, when set, replaces the live database with the staged snapshot
+	// in process (close handle, rename, reopen). Receivers embedded in a
+	// running web server must provide it, because the data lock is already
+	// held by that server. Without it the receiver takes the data lock
+	// itself, which requires serve/standby to be stopped.
+	Swap func(stagedPath string) error
 }
 
 const (
@@ -127,6 +133,19 @@ func (rc *Receiver) authorized(r *http.Request) bool {
 
 func hashToken(token string) string {
 	return security.TokenHash(token)
+}
+
+// preserveRestoreMode writes restore_mode and sync_restore_token back into
+// the freshly applied database so a multi-part restore can continue.
+func preserveRestoreMode(dbPath, token string) error {
+	database, err := db.Open(dbPath) // idempotent migrations
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	_, err = database.Exec(`INSERT INTO settings (key, value) VALUES ('restore_mode', '1'), ('sync_restore_token', ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, token)
+	return err
 }
 
 // fileSHA256 returns the hex SHA-256 of a file, or "" if it cannot be read.
@@ -282,6 +301,22 @@ func (rc *Receiver) handleCommit(w http.ResponseWriter, r *http.Request) {
 	case kindSnapshot:
 		if err := db.Verify(staged); err != nil {
 			writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("verify snapshot: %v", err)})
+			return
+		}
+		if rc.cfg.Swap != nil {
+			// Embedded receiver: the web server swaps its own database in
+			// process (the data lock is already held by it).
+			if err := rc.cfg.Swap(staged); err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			// The applied snapshot carries the backup's settings table and
+			// would turn restore mode off mid-restore; keep the receiver's
+			// own restore configuration so the media transfer can follow.
+			if rc.cfg.Token != "" {
+				_ = preserveRestoreMode(rc.cfg.DBPath, rc.cfg.Token)
+			}
+			writeJSON(w, 200, map[string]any{"applied": body.Kind, "sha256": body.SHA256})
 			return
 		}
 		lock, err := db.LockFile(rc.cfg.DBPath + ".lock")

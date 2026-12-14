@@ -179,45 +179,42 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 
 `promote` 会下载最新快照并校验，然后把配置中的 `backup.role` 改为 `primary`、`backup.enabled` 改为 `true`；它只更新这两个字段（以及必要的桶名），保留配置文件里的其他内容和未知字段，也不会把环境变量里的密钥写回文件。为避免误操作，`promote` 要求 `backup.role` 为 `standby`，在仍为 `primary` 的节点上会拒绝执行；确认要强制覆盖时使用 `-force`。恢复时会校验 SHA-256、执行 SQLite `integrity_check`、`foreign_key_check`，并确认 schema 版本和关键表齐全。数据目录使用文件锁，同一目录不会被两个进程同时写入。
 
-### 不经对象存储的 API 拉取
+### 管理后台的备份与还原
 
-备节点访问不了对象存储时，可以直接从主节点站点拉取：在备节点管理后台
-「设置 → 远程备份拉取」填写主节点地址与该站管理员的 API Token，再定时运行
-`blogfreely pull -config blogfreely.json`（cron 或 systemd timer）。
+日常操作都在管理后台「备份与灾备」（`/admin/backup`）完成，不需要命令行：
 
-主节点需为提供导出接口的新版本，两个接口只对管理员 API Token 开放：
+* **拉取备份**：「立即拉取备份」从设置中的外网站点拉取最新快照与媒体，后台
+  任务执行、页面轮询进度。拉取会替换本站数据库；替换瞬间站点可能短暂不可用，
+  且会话表随快照更换，可能需要重新登录（账号以外网为准）。
+* **推送到远端站点（还原）**：填写目标站点地址与其还原令牌，点击「开始还原
+  推送」。本站（备份节点）主动连出，把快照与缺失媒体推送到目标站点。
+* **还原模式（接收备份推送）**：开启后生成还原令牌并打开导入 API，同时显示
+  已接收的字节数；还原完成后由管理员手动关闭。
 
-* `GET /api/v1/export/snapshot` —— 一致性 SQLite 快照，`X-Snapshot-SHA256` 头供端到端校验
-* `GET /api/v1/export/media` —— 媒体目录 tar 流
+**公网站点重新部署还原流程**：
 
-`pull` 对快照执行与 `restore` 相同的校验（SHA-256、`integrity_check`、`foreign_key_check`、
-schema 版本），通过后原子替换本地库并同步媒体；快照与上次相同时跳过替换。
-拉取前需停止本地 `serve`/`standby`（数据目录文件锁互斥）。备节点自身的
-`sync_remote_url` / `sync_remote_token` 设置会在每次应用快照后写回，不会随快照丢失。
-媒体走增量传输：备节点先取媒体清单（逐文件 SHA-256），只下载缺失或变化的文件，
-单个文件的中断传输用 HTTP Range 续传；快照一致时整个快照跳过。
+1. 正常部署新版本，`serve` 照常运行，通过 `/setup` 配置管理员（此时站点是空的）；
+2. 管理员进入「备份与灾备」→ 开启「还原模式」，复制显示的还原令牌；
+3. 到备份站点后台「备份与灾备」→ 填目标地址与还原令牌 → 点「开始还原推送」；
+4. 推送完成后，到公网站点关闭还原模式即可（账号随快照恢复，用外网账号登录）。
 
-### 从备份站点还原（公网站点重新部署）
+**协议与可靠性**：主节点导出接口只对管理员 API Token 开放——
+`GET /api/v1/export/snapshot`（一致性快照，`X-Snapshot-SHA256` 头校验，
+支持 Range）、`GET /api/v1/export/media-inventory`（逐文件 SHA-256 清单）、
+`GET /api/v1/export/media/file?path=…`（单文件，支持 Range）。导入接口
+（`/api/v1/import/{status,stage,commit,abort}`）仅在还原模式开启时可访问。
 
-备份站点通常在 NAT 之后没有公网地址，因此还原方向由**备份站点主动发起**：
-公网站点重新部署后先运行 `sync-receive`（此时 `serve` 停止），备份站点运行
-`sync-push` 连接公网地址推送数据。
+传输按 2 MiB 分块，接收端逐块落盘并回报偏移：中断后重试即从未完成的偏移继续
+（断点续传）。接收端在 `status` 报告自身数据库 SHA-256 与媒体清单：数据库一致
+时整个快照跳过；媒体按文件 SHA-256 只传缺失或变化的文件（增量传输）。快照提交
+前执行与 `restore` 相同的完整校验（SHA-256、`integrity_check`、`foreign_key_check`、
+schema 版本），通过后在进程内原子替换数据库（先关库句柄让 WAL 归档，避免残留
+WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_remote_*` 同步设置与
+`restore_mode` 接收设置，不会随快照丢失。数据库按快照整体跳过、不做页级差量；
+需要页级增量意味着该上 WAL 级复制了。
 
-```bash
-# 公网站点（重新部署后、serve 启动前；仅监听本机，由反代/防火墙控制访问）
-blogfreely sync-receive -config blogfreely.json -listen 127.0.0.1:8080 \
-      -bootstrap-token <临时令牌>   # 站点库为空时的接收端鉴权令牌；库恢复后管理员 API Token 亦可
-
-# 备份站点（地址与 Token 缺省取 sync_remote_url / sync_remote_token 设置）
-blogfreely sync-push -config blogfreely.json
-```
-
-传输按 2 MiB 分块，接收端逐块落盘并回报偏移，中断后重跑 `sync-push` 即从未完成
-的偏移继续（断点续传）。接收端在 `/api/v1/import/status` 报告自身数据库 SHA-256
-与媒体清单：数据库一致时整个快照跳过；媒体按文件 SHA-256 只传缺失或变化的文件
-（增量传输）。快照提交前执行与 `restore` 相同的完整校验，通过后原子替换数据库；
-提交时若 `serve`/`standby` 仍持有数据锁会明确拒绝，先停掉它们再推送。
-数据库按快照整体跳过、不做页级差量；需要页级增量意味着该上 WAL 级复制了。
+命令行 `pull`、`sync-push`、`sync-receive` 仍保留，用于脚本化场景（如定时器）
+或 `serve` 停止时的维护窗口；它们与上述后台操作使用同一协议。
 
 ## 第三方
 

@@ -28,5 +28,86 @@
   </table>
   <p class="muted small">{{t "admin.backup_role_hint"}}</p>
 </section>
+<section class="panel">
+  <h2>{{t "sync.pull_title"}}</h2>
+  <p class="muted small">{{t "sync.pull_hint"}}</p>
+  <div class="form-row"><button class="btn" type="button" id="sync-pull-btn" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.pull_now"}}</button></div>
+</section>
+<section class="panel">
+  <h2>{{t "sync.push_title"}}</h2>
+  <p class="muted small">{{t "sync.push_hint"}}</p>
+  <form method="post" action="/admin/backup/push" id="sync-push-form">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="stack">
+    <label>{{t "sync.remote_url"}}
+      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}">
+    </label>
+    <label>{{t "sync.remote_token"}}
+      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}">
+    </label>
+    <p class="muted small">{{t "sync.push_note"}}</p>
+    <div class="form-row"><button class="btn" type="submit" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.push_now"}}</button></div>
+  </div>
+  </form>
+</section>
+<section class="panel">
+  <h2>{{t "sync.receive_title"}}</h2>
+  {{if .Backup.RestoreMode}}
+  <p><span class="bad">{{t "sync.receive_on"}}</span></p>
+  <table class="table">
+    <tbody>
+      <tr><th>{{t "sync.receive_token"}}</th><td><code>{{.Backup.RestoreToken}}</code></td></tr>
+      <tr><th>{{t "sync.receive_staged_snapshot"}}</th><td>{{formatBytes .Backup.StagedSnapshot}}</td></tr>
+      <tr><th>{{t "sync.receive_staged_media"}}</th><td>{{formatBytes .Backup.StagedMedia}}</td></tr>
+    </tbody>
+  </table>
+  <form method="post" action="/admin/backup/restore-mode">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="enable" value="0">
+  <div class="form-row"><button class="btn" type="submit">{{t "sync.receive_disable"}}</button></div>
+  </form>
+  {{else}}
+  <p class="muted">{{t "sync.receive_hint"}}</p>
+  <form method="post" action="/admin/backup/restore-mode">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="enable" value="1">
+  <div class="form-row"><button class="btn" type="submit">{{t "sync.receive_enable"}}</button></div>
+  </form>
+  {{end}}
+</section>
+<section class="panel">
+  <h2>{{t "sync.status_title"}}</h2>
+  <p id="sync-status" class="muted small">{{t "sync.status_idle"}}</p>
+</section>
+<script nonce="{{.Nonce}}">
+(function () {
+  var out = document.getElementById("sync-status");
+  var pull = document.getElementById("sync-pull-btn");
+  if (!out) return;
+  pull && pull.addEventListener("click", function () {
+    var f = document.createElement("form");
+    f.method = "post"; f.action = "/admin/backup/pull";
+    var c = document.createElement("input"); c.type = "hidden"; c.name = "csrf"; c.value = {{.CSRF}};
+    f.appendChild(c); document.body.appendChild(f); f.submit();
+  });
+  function refresh() {
+    fetch("/admin/backup/sync-status.json", {credentials: "same-origin"})
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var j = d.job || {};
+        var text;
+        if (j.running) text = {{t "sync.status_running"}} + " (" + j.kind + ")";
+        else if (j.done && !j.ok) text = {{t "sync.status_failed"}} + ": " + (j.error || "");
+        else if (j.done) text = {{t "sync.status_done"}} + ": " + (j.summary || "");
+        else text = {{t "sync.status_idle"}};
+        out.textContent = text;
+        if (pull) pull.disabled = !!j.running;
+      })
+      .catch(function () {});
+  }
+  refresh();
+  setInterval(refresh, 3000);
+})();
+</script>
 {{template "adminbarend" .}}
 {{template "footer" .}}{{end}}
