@@ -19,6 +19,7 @@ import (
 	"blogfreely/internal/app"
 	"blogfreely/internal/config"
 	"blogfreely/internal/db"
+	"blogfreely/internal/remotepull"
 	"blogfreely/internal/replica"
 	"blogfreely/internal/store"
 )
@@ -49,6 +50,8 @@ func run(args []string) error {
 		return cmdRestore(args[1:])
 	case "standby":
 		return cmdStandby(args[1:])
+	case "pull":
+		return cmdPull(args[1:])
 	case "promote":
 		return cmdPromote(args[1:])
 	case "status":
@@ -75,6 +78,7 @@ Usage:
   blogfreely backup  [-config blogfreely.json]
   blogfreely restore [-config blogfreely.json] [-snapshot KEY] [-force] [-media=true]
   blogfreely standby [-config blogfreely.json]
+  blogfreely pull    [-config blogfreely.json]
   blogfreely promote [-config blogfreely.json] [-force] [-no-restore] [-media=true]
   blogfreely status  [-config blogfreely.json] [-remote]
   blogfreely version
@@ -85,6 +89,11 @@ $BF_CONFIG or blogfreely.json) and from BF_* environment variables.
 Replication is configured under "backup" in the JSON file. A primary runs
 "serve"; a standby runs "standby" with backup.role set to "standby". After a
 failure, stop the standby and run "promote" before starting "serve".
+
+Alternatively a replica can pull directly from a primary site with "pull":
+configure the remote site URL and API token in the admin settings of the
+replica (sync_remote_url / sync_remote_token); the remote must run a version
+with the export API.
 `)
 }
 
@@ -378,6 +387,44 @@ func cmdStandby(args []string) error {
 	defer stop()
 	log.Info("standby started", "poll_seconds", cfg.Backup.PollSeconds)
 	engine.RunStandby(ctx)
+	return nil
+}
+
+// cmdPull copies a full site (snapshot plus media) from a remote primary
+// over its export API. The remote site URL and API token live in the local
+// admin settings, so the schedule can be wired to cron or a timer while the
+// page-configured values govern what is fetched.
+func cmdPull(args []string) error {
+	fs := flag.NewFlagSet("pull", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	log := logger()
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	url := store.New(database).Setting("sync_remote_url", "")
+	token := store.New(database).Setting("sync_remote_token", "")
+	database.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+	defer cancel()
+	res, err := remotepull.Pull(ctx, remotepull.Options{
+		BaseURL:  url,
+		Token:    token,
+		DataDir:  cfg.DataDir,
+		DBPath:   cfg.DBPath,
+		MediaDir: cfg.MediaDir(),
+	}, log)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("pull complete: sha256=%s bytes=%d media=%d changed=%v\n",
+		res.SnapshotSHA, res.Bytes, res.MediaFiles, res.Changed)
 	return nil
 }
 

@@ -227,6 +227,11 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/collections/{alias}/posts", a.apiCollectionPosts)
 	mux.HandleFunc("POST /api/collections/{alias}/posts", a.apiCollectionPostCreate)
 
+	// Replica export. Administrators only; a replica pulls its daily copy
+	// from here instead of requiring object storage access.
+	mux.HandleFunc("GET /api/v1/export/snapshot", a.exportSnapshot)
+	mux.HandleFunc("GET /api/v1/export/media", a.exportMedia)
+
 	// Media.
 	mux.HandleFunc("GET /media/{path...}", a.media)
 

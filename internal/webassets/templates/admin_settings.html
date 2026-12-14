@@ -20,6 +20,18 @@
     <p class="muted small">{{t "admin.smtp_note"}}</p>
   </div>
 </section>
+<section class="panel">
+  <div class="stack">
+    <h2>{{t "admin.remote_sync"}}</h2>
+    <label>{{t "sync.remote_url"}}
+      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{index .Settings "sync_remote_url"}}">
+    </label>
+    <label>{{t "sync.remote_token"}}
+      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}">
+    </label>
+    <p class="muted small">{{t "sync.hint"}}</p>
+  </div>
+</section>
 <div class="form-row"><button class="btn" type="submit">{{t "common.save"}}</button></div>
 </form>
 {{template "adminbarend" .}}

@@ -179,6 +179,22 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 
 `promote` 会下载最新快照并校验，然后把配置中的 `backup.role` 改为 `primary`、`backup.enabled` 改为 `true`；它只更新这两个字段（以及必要的桶名），保留配置文件里的其他内容和未知字段，也不会把环境变量里的密钥写回文件。为避免误操作，`promote` 要求 `backup.role` 为 `standby`，在仍为 `primary` 的节点上会拒绝执行；确认要强制覆盖时使用 `-force`。恢复时会校验 SHA-256、执行 SQLite `integrity_check`、`foreign_key_check`，并确认 schema 版本和关键表齐全。数据目录使用文件锁，同一目录不会被两个进程同时写入。
 
+### 不经对象存储的 API 拉取
+
+备节点访问不了对象存储时，可以直接从主节点站点拉取：在备节点管理后台
+「设置 → 远程备份拉取」填写主节点地址与该站管理员的 API Token，再定时运行
+`blogfreely pull -config blogfreely.json`（cron 或 systemd timer）。
+
+主节点需为提供导出接口的新版本，两个接口只对管理员 API Token 开放：
+
+* `GET /api/v1/export/snapshot` —— 一致性 SQLite 快照，`X-Snapshot-SHA256` 头供端到端校验
+* `GET /api/v1/export/media` —— 媒体目录 tar 流
+
+`pull` 对快照执行与 `restore` 相同的校验（SHA-256、`integrity_check`、`foreign_key_check`、
+schema 版本），通过后原子替换本地库并同步媒体；快照与上次相同时跳过替换。
+拉取前需停止本地 `serve`/`standby`（数据目录文件锁互斥）。备节点自身的
+`sync_remote_url` / `sync_remote_token` 设置会在每次应用快照后写回，不会随快照丢失。
+
 ## 第三方
 
 * go-sqlite3：SQLite 驱动（CGO，构建标签 `libsqlite3`）。https://github.com/mattn/go-sqlite3
