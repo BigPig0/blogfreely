@@ -124,7 +124,8 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 				"username", username)
 		}
 		nu := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: username,
-			Role: role, Status: status, Language: lang, EmailVerified: true}
+			Role: role, Status: status, Language: lang, EmailVerified: true,
+			CreatedByAdmin: true}
 		id, err := a.store.CreateUser(nu)
 		if err != nil {
 			a.log.Warn("migrate user", "username", username, "err", err)
@@ -466,7 +467,8 @@ func (a *App) MigrateArtalk(path string, dryRun bool) error {
 				"name", u.name)
 		}
 		nu := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: u.name,
-			Role: role, Status: status, Language: a.defaultLang(), EmailVerified: true}
+			Role: role, Status: status, Language: a.defaultLang(), EmailVerified: true,
+			CreatedByAdmin: true}
 		id, err := a.store.CreateUser(nu)
 		if err != nil {
 			a.log.Warn("migrate Artalk user", "name", u.name, "err", err)

@@ -22,6 +22,7 @@
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
 * API：`/api/v1` 文章与集合接口，`Authorization: Bearer <API Token>` 鉴权
 * 界面：简体中文 / English，主题 default / dark / mono / paper / painkiller
+* 治理：系统设置可限制每日公开注册数（默认 30）与每用户每日发帖数（默认 100）；两者填 0 表示不限，管理员手动创建的账号不计入注册上限
 * 安全：argon2id 密码哈希（兼容 bcrypt 旧哈希）、CSRF 签名、会话过期清理、API Token 哈希存储
 
 ## 模块

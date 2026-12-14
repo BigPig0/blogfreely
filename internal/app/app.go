@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"blogfreely/internal/i18n"
 	"blogfreely/internal/mailer"
 	"blogfreely/internal/markdown"
+	"blogfreely/internal/model"
 	"blogfreely/internal/security"
 	"blogfreely/internal/store"
 )
@@ -290,16 +292,18 @@ func (a *App) loadSecret() error {
 
 func (a *App) seedSettings() error {
 	defaults := map[string]string{
-		"site_name":            a.cfg.SiteName,
-		"site_description":     a.cfg.SiteDescription,
-		"default_language":     a.cfg.DefaultLanguage,
-		"default_theme":        "default",
-		"comments_enabled":     "1",
-		"comments_guest":       "0",
-		"comments_moderation":  "1",
-		"registration_open":    boolString(a.cfg.RegistrationOpen),
-		"newsletter_auto":      "0",
-		"newsletter_from_name": a.cfg.SiteName,
+		"site_name":                a.cfg.SiteName,
+		"site_description":         a.cfg.SiteDescription,
+		"default_language":         a.cfg.DefaultLanguage,
+		"default_theme":            "default",
+		"comments_enabled":         "1",
+		"comments_guest":           "0",
+		"comments_moderation":      "1",
+		"registration_open":        boolString(a.cfg.RegistrationOpen),
+		"registration_daily_limit": "30",
+		"daily_post_limit":         "100",
+		"newsletter_auto":          "0",
+		"newsletter_from_name":     a.cfg.SiteName,
 	}
 	for k, v := range defaults {
 		if a.store.Setting(k, "") == "" {
@@ -310,6 +314,46 @@ func (a *App) seedSettings() error {
 	}
 	_ = a.store.ResetNewsletterSending()
 	return nil
+}
+
+// settingInt reads a non-negative integer setting, falling back to def when
+// the stored value is missing or malformed.
+func (a *App) settingInt(key string, def int) int {
+	v := strings.TrimSpace(a.store.Setting(key, ""))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
+}
+
+func dayStartUTC() string {
+	now := time.Now().UTC()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+}
+
+// registrationQuotaReached applies only to public sign-ups. Accounts created
+// by an administrator are excluded from the count.
+func (a *App) registrationQuotaReached() bool {
+	limit := a.settingInt("registration_daily_limit", 30)
+	if limit == 0 {
+		return false
+	}
+	n, err := a.store.CountSelfRegisteredUsersSince(dayStartUTC())
+	return err == nil && n >= limit
+}
+
+// postQuotaReached limits how many posts one account can create per UTC day.
+func (a *App) postQuotaReached(u *model.User) bool {
+	limit := a.settingInt("daily_post_limit", 100)
+	if limit == 0 || u == nil {
+		return false
+	}
+	n, err := a.store.CountPostsByAuthorSince(u.ID, dayStartUTC())
+	return err == nil && n >= limit
 }
 
 func (a *App) siteName() string {

@@ -157,6 +157,9 @@ func migrate(database *sql.DB) error {
 	if err := addColumnIfMissing(database, "users", "max_blogs", `INTEGER NOT NULL DEFAULT 1`); err != nil {
 		return err
 	}
+	if err := addColumnIfMissing(database, "users", "created_by_admin", `INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
 	return addColumnIfMissing(database, "posts", "scheduled_at", `TEXT NOT NULL DEFAULT ''`)
 }
 

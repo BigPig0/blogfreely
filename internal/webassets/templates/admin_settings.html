@@ -7,6 +7,15 @@
 <section class="panel">
   <div class="stack">
     <label class="checkline"><input type="checkbox" name="registration_open" value="1" {{if eq (index .Settings "registration_open") "1"}}checked{{end}}> {{t "admin.registration_open"}}</label>
+    <div class="form-row">
+      <label>{{t "admin.registration_daily_limit"}}
+        <input type="number" name="registration_daily_limit" min="0" step="1" value="{{index .Settings "registration_daily_limit"}}">
+      </label>
+      <label>{{t "admin.daily_post_limit"}}
+        <input type="number" name="daily_post_limit" min="0" step="1" value="{{index .Settings "daily_post_limit"}}">
+      </label>
+    </div>
+    <p class="muted small">{{t "admin.limit_hint"}}</p>
     <label class="checkline"><input type="checkbox" name="newsletter_auto" value="1" {{if eq (index .Settings "newsletter_auto") "1"}}checked{{end}}> {{t "admin.newsletter_auto"}}</label>
     <p class="muted small">{{t "admin.smtp_note"}}</p>
   </div>

@@ -30,6 +30,7 @@ func (a *App) Bootstrap(siteName, username, email, password string) error {
 	u := &model.User{
 		Username: username, Email: email, PasswordHash: hash, DisplayName: username,
 		Role: "admin", Status: "active", Language: a.defaultLang(), EmailVerified: true,
+		CreatedByAdmin: true,
 	}
 	id, err := a.store.CreateUser(u)
 	if err != nil {

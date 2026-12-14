@@ -297,6 +297,15 @@ func (s *Store) ListPosts(blogID int64, status string, authorID int64, offset, l
 	return out, nil
 }
 
+// CountPostsByAuthorSince counts posts an author created after the given
+// time. Drafts count too: the quota limits writing, not publishing.
+func (s *Store) CountPostsByAuthorSince(authorID int64, since string) (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM posts WHERE author_id=? AND created_at>=?`,
+		authorID, since).Scan(&n)
+	return n, err
+}
+
 func (s *Store) CountPosts(blogID int64, status string, authorID int64) (int, error) {
 	var where []string
 	var args []any

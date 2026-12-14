@@ -857,3 +857,184 @@ func TestDuplicateGuestCommentIsIgnored(t *testing.T) {
 		t.Fatalf("duplicate comment stored %d times", n)
 	}
 }
+
+func TestRegistrationDailyLimitExcludesAdminCreatedUsers(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	if err := site.store.SetSetting("registration_open", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.store.SetSetting("registration_daily_limit", "1"); err != nil {
+		t.Fatal(err)
+	}
+	// An administrator-created account must neither be limited nor consume
+	// the public quota.
+	if _, err := site.store.CreateUser(&model.User{
+		Username: "invited", Email: "invited@example.com", PasswordHash: "hash",
+		DisplayName: "invited", Role: "author", Status: "active", Language: "en",
+		CreatedByAdmin: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	register := func(username string) (*http.Response, string) {
+		csrf := site.csrfFrom(t, "/register")
+		return site.postForm(t, "/register", url.Values{
+			"csrf":             {csrf},
+			"username":         {username},
+			"email":            {username + "@example.com"},
+			"password":         {"registration-pass"},
+			"password_confirm": {"registration-pass"},
+		})
+	}
+	resp, body := register("first")
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("first registration = %d: %s", resp.StatusCode, body)
+	}
+	// Sign out so the register page is reachable for the next attempt.
+	csrf := site.csrfFrom(t, "/")
+	if resp, body := site.postForm(t, "/logout", url.Values{"csrf": {csrf}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("logout = %d: %s", resp.StatusCode, body)
+	}
+	resp, body = register("second")
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second registration = %d, want 429: %s", resp.StatusCode, body)
+	}
+}
+
+func TestAdminUserCreateBypassesRegistrationLimit(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	if err := site.store.SetSetting("registration_daily_limit", "1"); err != nil {
+		t.Fatal(err)
+	}
+	// Fill the public quota with a self-registered account.
+	if _, err := site.store.CreateUser(&model.User{
+		Username: "public", Email: "public@example.com", PasswordHash: "hash",
+		DisplayName: "public", Role: "author", Status: "active", Language: "en",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	site.login(t)
+	csrf := site.csrfFrom(t, "/admin/users")
+	resp, body := site.postForm(t, "/admin/users", url.Values{
+		"csrf":     {csrf},
+		"username": {"byadmin"},
+		"email":    {"byadmin@example.com"},
+		"password": {"admin-made-pass"},
+		"role":     {"author"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("admin create = %d: %s", resp.StatusCode, body)
+	}
+	if _, err := site.store.UserByUsername("byadmin"); err != nil {
+		t.Fatalf("admin-created user missing: %v", err)
+	}
+}
+
+func TestDailyPostLimit(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	if err := site.store.SetSetting("daily_post_limit", "2"); err != nil {
+		t.Fatal(err)
+	}
+	site.login(t)
+	create := func(title string) (*http.Response, string) {
+		csrf := site.csrfFrom(t, "/me/posts/new")
+		return site.postForm(t, "/me/posts", url.Values{
+			"csrf":       {csrf},
+			"title":      {title},
+			"content_md": {"body"},
+			"status":     {"published"},
+			"blog_id":    {strconv.FormatInt(blogs[0].ID, 10)},
+		})
+	}
+	for i := 0; i < 2; i++ {
+		resp, body := create("Post " + strconv.Itoa(i))
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("post %d = %d: %s", i, resp.StatusCode, body)
+		}
+	}
+	resp, body := create("Too many")
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("third post = %d, want 429: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "上限") {
+		t.Fatalf("limit message missing: %s", body)
+	}
+}
+
+func TestAPIPostRespectsDailyLimit(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	if err := site.store.SetSetting("daily_post_limit", "1"); err != nil {
+		t.Fatal(err)
+	}
+	post := &model.Post{
+		BlogID: blogs[0].ID, AuthorID: user.ID, Slug: "first", Title: "First",
+		ContentHTML: "<p>first</p>", ContentText: "first", Status: "draft",
+	}
+	if _, err := site.store.CreatePost(post); err != nil {
+		t.Fatal(err)
+	}
+	raw := "limit-token"
+	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw)); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := site.postJSON(t, "/api/v1/posts", raw, map[string]any{
+		"blog":  blogs[0].Alias,
+		"title": "Second",
+		"body":  "second",
+	})
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("API create = %d, want 429: %s", resp.StatusCode, body)
+	}
+}
+
+func TestDailyLimitSettings(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	if got := site.store.Setting("registration_daily_limit", ""); got != "30" {
+		t.Fatalf("default registration limit = %q, want 30", got)
+	}
+	if got := site.store.Setting("daily_post_limit", ""); got != "100" {
+		t.Fatalf("default post limit = %q, want 100", got)
+	}
+	site.login(t)
+	csrf := site.csrfFrom(t, "/admin/settings")
+	resp, body := site.postForm(t, "/admin/settings", url.Values{
+		"csrf":                     {csrf},
+		"registration_open":        {"1"},
+		"registration_daily_limit": {"0"},
+		"daily_post_limit":         {"5"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save = %d: %s", resp.StatusCode, body)
+	}
+	if got := site.store.Setting("registration_daily_limit", ""); got != "0" {
+		t.Fatalf("registration limit = %q", got)
+	}
+	if got := site.store.Setting("daily_post_limit", ""); got != "5" {
+		t.Fatalf("post limit = %q", got)
+	}
+	// Invalid input is rejected without changing the stored value.
+	resp, _ = site.postForm(t, "/admin/settings", url.Values{
+		"csrf":                     {csrf},
+		"registration_open":        {"1"},
+		"registration_daily_limit": {"many"},
+		"daily_post_limit":         {"9"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("invalid save = %d", resp.StatusCode)
+	}
+	if got := site.store.Setting("daily_post_limit", ""); got != "5" {
+		t.Fatalf("invalid input changed post limit to %q", got)
+	}
+}

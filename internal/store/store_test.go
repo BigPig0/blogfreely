@@ -458,3 +458,36 @@ func TestPostRevisions(t *testing.T) {
 		t.Fatal("a revision was readable through the wrong post")
 	}
 }
+
+func TestSelfRegistrationCounter(t *testing.T) {
+	st := newTestStore(t)
+	self := testUser(t, st, "self")
+	adminMade := &model.User{
+		Username: "invited", Email: "invited@example.com", PasswordHash: "hash",
+		DisplayName: "invited", Role: "author", Status: "active", Language: "en",
+		CreatedByAdmin: true,
+	}
+	id, err := st.CreateUser(adminMade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminMade.ID = id
+	loaded, err := st.UserByID(adminMade.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.CreatedByAdmin {
+		t.Fatal("created_by_admin was not persisted")
+	}
+	n, err := st.CountSelfRegisteredUsersSince("1970-01-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("self registrations = %d, want 1 (admin-created excluded)", n)
+	}
+	if again, _ := st.CountSelfRegisteredUsersSince("2999-01-01T00:00:00Z"); again != 0 {
+		t.Fatalf("future window = %d", again)
+	}
+	_ = self
+}

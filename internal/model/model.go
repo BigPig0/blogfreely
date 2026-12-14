@@ -16,6 +16,7 @@ type User struct {
 	EmailVerified  bool
 	CanCreateBlogs bool
 	MaxBlogs       int
+	CreatedByAdmin bool
 	CreatedAt      string
 	UpdatedAt      string
 	LastLoginAt    string

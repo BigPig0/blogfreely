@@ -139,6 +139,10 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "title is required"})
 		return
 	}
+	if a.postQuotaReached(u) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "daily post limit reached"})
+		return
+	}
 	status := in.Status
 	if status != "published" {
 		status = "draft"
@@ -342,6 +346,10 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		writeJSON(w, 400, map[string]any{"code": 400, "error_msg": "title is required"})
+		return
+	}
+	if a.postQuotaReached(u) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 429, "error_msg": "daily post limit reached"})
 		return
 	}
 	slug := strings.TrimSpace(in.Slug)

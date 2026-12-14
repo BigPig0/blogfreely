@@ -201,6 +201,10 @@ func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, http.StatusTooManyRequests, "error.rate_limited")
 		return
 	}
+	if a.registrationQuotaReached() {
+		a.renderError(w, r, http.StatusTooManyRequests, "auth.registration_daily_limit")
+		return
+	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
 	display := strings.TrimSpace(r.FormValue("display_name"))

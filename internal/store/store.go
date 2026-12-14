@@ -28,21 +28,23 @@ func futureRFC(d time.Duration) string {
 // ---------- users ----------
 
 const userCols = `id, username, email, password_hash, display_name, role, status,
-	language, email_verified, can_create_blogs, max_blogs, created_at, updated_at, last_login_at`
+	language, email_verified, can_create_blogs, max_blogs, created_by_admin,
+	created_at, updated_at, last_login_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(sc scanner) (*model.User, error) {
 	var u model.User
-	var verified, canCreate int
+	var verified, canCreate, byAdmin int
 	err := sc.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.DisplayName,
-		&u.Role, &u.Status, &u.Language, &verified, &canCreate, &u.MaxBlogs,
+		&u.Role, &u.Status, &u.Language, &verified, &canCreate, &u.MaxBlogs, &byAdmin,
 		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
 	if err != nil {
 		return nil, err
 	}
 	u.EmailVerified = verified == 1
 	u.CanCreateBlogs = canCreate == 1
+	u.CreatedByAdmin = byAdmin == 1
 	if u.MaxBlogs < 1 {
 		u.MaxBlogs = 1
 	}
@@ -66,14 +68,25 @@ func (s *Store) CreateUser(u *model.User) (int64, error) {
 	}
 	res, err := s.DB.Exec(`INSERT INTO users
 		(username,email,password_hash,display_name,role,status,language,email_verified,
-		can_create_blogs,max_blogs,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		can_create_blogs,max_blogs,created_by_admin,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.Language,
-		boolInt(u.EmailVerified), boolInt(u.CanCreateBlogs), u.MaxBlogs, u.CreatedAt, u.UpdatedAt)
+		boolInt(u.EmailVerified), boolInt(u.CanCreateBlogs), u.MaxBlogs, boolInt(u.CreatedByAdmin),
+		u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// CountSelfRegisteredUsersSince counts accounts created through the public
+// registration form since the given time. Imports and administrator-created
+// accounts are excluded so they never consume the public daily quota.
+func (s *Store) CountSelfRegisteredUsersSince(since string) (int, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM users
+		WHERE created_by_admin=0 AND created_at>=?`, since).Scan(&n)
+	return n, err
 }
 
 func (s *Store) UserByID(id int64) (*model.User, error) {

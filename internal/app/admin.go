@@ -279,14 +279,21 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 		"scheduled_at": strings.TrimSpace(r.FormValue("scheduled_at"))}
 	if title == "" {
 		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
-			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form,
+			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form, Message: "new",
 			Errors: []string{a.i18n.T(lang, "error.required")}})
+		return
+	}
+	if a.postQuotaReached(u) {
+		a.render(w, r, http.StatusTooManyRequests, "admin_editor", &Page{
+			Title: a.i18n.T(lang, "admin.new_post"), User: u, Message: "new",
+			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form,
+			Errors: []string{a.i18n.T(lang, "error.post_daily_limit")}})
 		return
 	}
 	scheduled, ok := scheduleAt(r)
 	if !ok {
 		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
-			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form,
+			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form, Message: "new",
 			Errors: []string{a.i18n.T(lang, "error.schedule_time")}})
 		return
 	}
@@ -520,7 +527,7 @@ func (a *App) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 	canCreate, maxBlogs := blogPolicyFromForm(r)
 	newUser := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: display,
 		Role: role, Status: "active", Language: a.defaultLang(), EmailVerified: true,
-		CanCreateBlogs: canCreate, MaxBlogs: maxBlogs}
+		CanCreateBlogs: canCreate, MaxBlogs: maxBlogs, CreatedByAdmin: true}
 	id, err := a.store.CreateUser(newUser)
 	if err != nil {
 		if db.IsUnique(err) {
@@ -887,6 +894,14 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 	kv := map[string]string{
 		"registration_open": checkbox(r, "registration_open"),
 		"newsletter_auto":   checkbox(r, "newsletter_auto"),
+	}
+	for _, key := range []string{"registration_daily_limit", "daily_post_limit"} {
+		n, err := strconv.Atoi(strings.TrimSpace(r.FormValue(key)))
+		if err != nil || n < 0 {
+			http.Redirect(w, r, "/admin/settings?err=admin.invalid_number", http.StatusSeeOther)
+			return
+		}
+		kv[key] = strconv.Itoa(n)
 	}
 	if err := a.store.SetSettings(kv); err != nil {
 		http.Redirect(w, r, "/admin/settings?err=error.server", http.StatusSeeOther)
