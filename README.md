@@ -324,6 +324,14 @@ sudo systemctl start blogfreely-standby
 
 如果原主节点上有尚未复制到桶里的写入，先导出或人工合并，不要直接覆盖。
 
+上面这套流程有对应的自动化演练，不需要真实 S3 或第二台机器也能先跑一遍：
+
+```bash
+go test -tags libsqlite3 -run TestPrimaryStandbyPromoteDrill -v ./internal/replica
+```
+
+它覆盖主节点上传、备节点恢复并校验文章/评论/媒体/用户/设置/联邦密钥、`promote` 改写配置、新主节点继续写入、旧主节点回挂为备用、以及全新节点只凭最新快照重装恢复。真实切换前仍应在两台机器上按前面的阶段完整演练一次。
+
 ### Docker
 
 ```bash

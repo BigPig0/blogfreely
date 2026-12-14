@@ -2,6 +2,8 @@ package replica
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -264,5 +266,273 @@ func TestInstallDBFailureKeepsOldDatabase(t *testing.T) {
 	}
 	if got := readMarker(t, cfg.DBPath); got != "old" {
 		t.Fatalf("live marker = %q, want old", got)
+	}
+}
+
+// TestPrimaryStandbyPromoteDrill exercises the documented two-node drill:
+// primary upload, standby restore, promote, new writes on the promoted node,
+// the old primary rejoining as a standby, and a clean reinstall from the
+// latest snapshot.
+func TestPrimaryStandbyPromoteDrill(t *testing.T) {
+	fake := newFakeS3()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	ctx := context.Background()
+
+	primaryDir := t.TempDir()
+	primaryCfg := replicaConfig(primaryDir, srv.URL)
+	primaryCfg.BaseURL = "http://127.0.0.1:8080"
+	primaryCfg.Backup.Retention = 2
+	primaryDB, err := db.Open(primaryCfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedBaseContent(t, primaryDB, primaryCfg)
+	primary, err := NewEngine(primaryCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := primary.Upload(ctx, primaryDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := primaryDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Standby B pulls the first snapshot and must be able to open it locally.
+	standbyDir := t.TempDir()
+	standbyCfg := replicaConfig(standbyDir, srv.URL)
+	standbyCfg.BaseURL = primaryCfg.BaseURL
+	standbyCfg.Backup.Role = "standby"
+	standbyCfg.Backup.Retention = 2
+	cfgPath := filepath.Join(standbyDir, "blogfreely.json")
+	writeDrillConfig(t, cfgPath, standbyCfg)
+	if err := config.SetBackupRole(cfgPath, "standby", true, standbyCfg.Backup.S3.Bucket); err != nil {
+		t.Fatal(err)
+	}
+	standby, err := NewEngine(standbyCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, changed, err := standby.DownloadLatest(ctx, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || manifest.Latest.Key != first.Latest.Key {
+		t.Fatalf("standby restored %q changed=%v, want %q", manifest.Latest.Key, changed, first.Latest.Key)
+	}
+	checkDrillContent(t, standbyCfg, "v1", 1, 1, 1)
+
+	// Promote B: verify, flip the role in the config, and reload it the way
+	// `blogfreely promote` followed by `blogfreely serve` would.
+	if err := db.Verify(standbyCfg.DBPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetBackupRole(cfgPath, "primary", true, standbyCfg.Backup.S3.Bucket); err != nil {
+		t.Fatal(err)
+	}
+	promotedCfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promotedCfg.Backup.Role != "primary" || !promotedCfg.Backup.Enabled {
+		t.Fatalf("promoted backup config = %+v", promotedCfg.Backup)
+	}
+	if promotedCfg.DBPath != standbyCfg.DBPath || promotedCfg.DataDir != standbyCfg.DataDir {
+		t.Fatalf("promote changed data paths: db=%q dir=%q", promotedCfg.DBPath, promotedCfg.DataDir)
+	}
+
+	promotedDB, err := db.Open(promotedCfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addSecondPost(t, promotedDB, promotedCfg)
+	promoted, err := NewEngine(promotedCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := promoted.Upload(ctx, promotedDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := promotedDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if second.Latest.Key == first.Latest.Key {
+		t.Fatal("promoted node uploaded the same snapshot key")
+	}
+
+	// The old primary rejoins as a standby and catches up directly to v2.
+	rejoinCfg := primaryCfg
+	rejoinCfg.Backup.Role = "standby"
+	rejoin, err := NewEngine(rejoinCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, changed, err = rejoin.DownloadLatest(ctx, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || manifest.Latest.Key != second.Latest.Key {
+		t.Fatalf("rejoined node restored %q changed=%v, want %q", manifest.Latest.Key, changed, second.Latest.Key)
+	}
+	checkDrillContent(t, rejoinCfg, "v2", 2, 2, 2)
+
+	// A clean reinstall restores articles, comments, media, users, settings
+	// and the federation keys from the latest snapshot alone.
+	freshDir := t.TempDir()
+	freshCfg := replicaConfig(freshDir, srv.URL)
+	freshCfg.Backup.Role = "standby"
+	fresh, err := NewEngine(freshCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := fresh.DownloadLatest(ctx, true, false); err != nil {
+		t.Fatal(err)
+	} else if !changed {
+		t.Fatal("fresh node did not restore the snapshot")
+	}
+	checkDrillContent(t, freshCfg, "v2", 2, 2, 2)
+	if _, changed, err := fresh.DownloadLatest(ctx, true, false); err != nil {
+		t.Fatal(err)
+	} else if changed {
+		t.Fatal("second restore on the fresh node was not a no-op")
+	}
+}
+
+func writeDrillConfig(t *testing.T, path string, cfg config.Config) {
+	t.Helper()
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedBaseContent(t *testing.T, database *sql.DB, cfg config.Config) {
+	t.Helper()
+	stmts := []string{
+		`INSERT INTO users(username,email,password_hash,display_name,created_at,updated_at)
+		 VALUES('alice','alice@example.com','$2a$10$dummyhash','Alice','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		`INSERT INTO blogs(owner_id,alias,title,ap_private_key,ap_public_key,created_at,updated_at)
+		 SELECT id,'alice','Alice Blog','private-key-v1','public-key-v1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
+		 FROM users WHERE username='alice'`,
+		`INSERT INTO posts(blog_id,author_id,slug,title,content_md,content_html,content_text,status,published_at,created_at,updated_at)
+		 SELECT id,owner_id,'hello','Hello','# Hello','<h1>Hello</h1>','Hello','published','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
+		 FROM blogs WHERE alias='alice'`,
+		`INSERT INTO comments(post_id,author_name,content,status,created_at,updated_at)
+		 SELECT id,'Bob','Nice post','approved','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
+		 FROM posts WHERE slug='hello'`,
+		`INSERT INTO media(uploader_id,filename,path,mime,size,created_at)
+		 SELECT id,'a.png','images/a.png','image/png',9,'2026-01-01T00:00:00Z'
+		 FROM users WHERE username='alice'`,
+		`INSERT INTO settings(key,value) VALUES('drill_marker','v1')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := database.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	writeDrillMedia(t, cfg, "images/a.png", "png-bytes")
+}
+
+func addSecondPost(t *testing.T, database *sql.DB, cfg config.Config) {
+	t.Helper()
+	stmts := []string{
+		`UPDATE settings SET value='v2' WHERE key='drill_marker'`,
+		`INSERT INTO posts(blog_id,author_id,slug,title,content_md,content_html,content_text,status,published_at,created_at,updated_at)
+		 SELECT id,owner_id,'second','Second','# Second','<h1>Second</h1>','Second','published','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'
+		 FROM blogs WHERE alias='alice'`,
+		`INSERT INTO comments(post_id,author_name,content,status,created_at,updated_at)
+		 SELECT id,'Bob','Second comment','approved','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'
+		 FROM posts WHERE slug='second'`,
+		`INSERT INTO media(uploader_id,filename,path,mime,size,created_at)
+		 SELECT id,'b.png','images/b.png','image/png',10,'2026-01-02T00:00:00Z'
+		 FROM users WHERE username='alice'`,
+	}
+	for _, stmt := range stmts {
+		if _, err := database.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	writeDrillMedia(t, cfg, "images/b.png", "png2-bytes")
+}
+
+func writeDrillMedia(t *testing.T, cfg config.Config, name, content string) {
+	t.Helper()
+	path := filepath.Join(cfg.MediaDir(), filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkDrillContent(t *testing.T, cfg config.Config, marker string, posts, comments, media int) {
+	t.Helper()
+	database, err := db.OpenReadOnly(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	var gotMarker string
+	if err := database.QueryRow(`SELECT value FROM settings WHERE key='drill_marker'`).Scan(&gotMarker); err != nil {
+		t.Fatal(err)
+	}
+	if gotMarker != marker {
+		t.Fatalf("marker = %q, want %q", gotMarker, marker)
+	}
+	counts := []struct {
+		table string
+		want  int
+	}{
+		{"posts", posts},
+		{"comments", comments},
+		{"media", media},
+		{"users", 1},
+	}
+	for _, c := range counts {
+		var got int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM ` + c.table).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Fatalf("%s count = %d, want %d", c.table, got, c.want)
+		}
+	}
+	var privateKey string
+	if err := database.QueryRow(`SELECT ap_private_key FROM blogs WHERE alias='alice'`).Scan(&privateKey); err != nil {
+		t.Fatal(err)
+	}
+	if privateKey != "private-key-v1" {
+		t.Fatalf("federation key = %q", privateKey)
+	}
+	var hash string
+	if err := database.QueryRow(`SELECT password_hash FROM users WHERE username='alice'`).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if hash != "$2a$10$dummyhash" {
+		t.Fatalf("password hash = %q", hash)
+	}
+
+	files := 0
+	if err := filepath.WalkDir(cfg.MediaDir(), func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			files++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if files != media {
+		t.Fatalf("media files on disk = %d, want %d", files, media)
 	}
 }
