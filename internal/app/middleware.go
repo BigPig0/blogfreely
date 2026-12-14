@@ -73,7 +73,8 @@ func (a *App) securityHeaders(next http.Handler) http.Handler {
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
 				"img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; "+
-				"media-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+				"media-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; "+
+				"frame-ancestors 'self'")
 		if a.cfg.IsHTTPS() {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
@@ -117,9 +118,6 @@ func (a *App) langMiddleware(next http.Handler) http.Handler {
 			if q := r.URL.Query().Get("lang"); q != "" {
 				lang = i18n.Normalize(q)
 				a.setCookie(w, langCookie, lang, 365*24*60*60)
-				if u := currentUser(r); u != nil && u.Language != lang {
-					_ = a.store.UpdateUserProfile(u.ID, u.DisplayName, u.Email, lang)
-				}
 				q := r.URL.Query()
 				q.Del("lang")
 				target := r.URL.Path
@@ -158,7 +156,8 @@ func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 				token = v
 			}
 		}
-		if token == "" {
+		haveToken := token != ""
+		if !haveToken {
 			v, err := security.RandomToken(32)
 			if err != nil {
 				http.Error(w, "cannot create token", http.StatusInternalServerError)
@@ -175,14 +174,19 @@ func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 		}
 		// ActivityPub uses HTTP Signatures, and token-authenticated API calls
 		// do not rely on cookies.
-		if strings.HasPrefix(r.URL.Path, "/ap/") ||
-			strings.HasSuffix(r.URL.Path, "/inbox") ||
+		if federationRequestPath(r.URL.Path) ||
 			(strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Authorization") != "") {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+		if !haveToken {
+			// Do not parse a possibly huge multipart body for a request that
+			// cannot present a token in the first place.
+			a.renderError(w, r, http.StatusForbidden, "error.csrf")
+			return
+		}
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-			if err := r.ParseMultipartForm(32 << 20); err != nil {
+			if err := r.ParseMultipartForm(4 << 20); err != nil {
 				a.renderError(w, r, http.StatusBadRequest, "error.bad_request")
 				return
 			}
@@ -200,6 +204,17 @@ func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// federationRequestPath reports whether path is authenticated by an HTTP
+// Signature instead of a CSRF token. Keep this list narrow: matching any path
+// ending in /inbox would also exempt comment posts to an article whose slug
+// happens to be "inbox".
+func federationRequestPath(path string) bool {
+	if strings.HasPrefix(path, "/ap/") {
+		return true
+	}
+	return strings.HasPrefix(path, "/api/collections/") && strings.HasSuffix(path, "/inbox")
 }
 
 func (a *App) setCookie(w http.ResponseWriter, name, value string, maxAge int) {
@@ -320,7 +335,7 @@ func (a *App) apiUser(r *http.Request) *model.User {
 		return nil
 	}
 	u, err := a.store.UserByAPIToken(security.TokenHash(token))
-	if err != nil {
+	if err != nil || u.Status != "active" {
 		return nil
 	}
 	return u

@@ -2,11 +2,15 @@ package federation
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -70,5 +74,61 @@ func TestParsePKCS8PrivateKey(t *testing.T) {
 	}
 	if !parsed.Equal(key) {
 		t.Fatal("parsed key differs")
+	}
+}
+
+func signedRequest(t *testing.T, headers []string, mutate func(*http.Request), body []byte) *http.Request {
+	t.Helper()
+	priv, _, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ParsePrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://blog.example/api/collections/blog/inbox", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Date", "Mon, 02 Jan 2006 15:04:05 GMT")
+	sum := sha256.Sum256(body)
+	req.Header.Set("Digest", "SHA-256="+base64.StdEncoding.EncodeToString(sum[:]))
+	if mutate != nil {
+		mutate(req)
+	}
+	signingString := buildSigningString(req, headers, "")
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hashString(signingString))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Signature", `keyId="https://blog.example/api/collections/blog#main-key",`+
+		`algorithm="rsa-sha256",headers="`+strings.Join(headers, " ")+`",signature="`+
+		base64.StdEncoding.EncodeToString(sig)+`"`)
+	return req
+}
+
+func TestVerifyRejectsUnsignedBody(t *testing.T) {
+	body := []byte(`{"type":"Follow"}`)
+	req := signedRequest(t, []string{"(request-target)", "host", "date"}, nil, body)
+	if _, err := VerifyRequest(req, body, func(string) (string, error) { return "", nil }); err == nil {
+		t.Fatal("POST without a signed digest was accepted")
+	}
+}
+
+func TestVerifyRejectsMissingDate(t *testing.T) {
+	body := []byte(`{"type":"Follow"}`)
+	req := signedRequest(t, []string{"(request-target)", "host", "digest"}, nil, body)
+	if _, err := VerifyRequest(req, body, func(string) (string, error) { return "", nil }); err == nil {
+		t.Fatal("signature without date or (created) was accepted")
+	}
+}
+
+func TestVerifyRejectsInvalidDate(t *testing.T) {
+	body := []byte(`{"type":"Follow"}`)
+	req := signedRequest(t, []string{"(request-target)", "host", "date", "digest"},
+		func(r *http.Request) { r.Header.Set("Date", "not a date") }, body)
+	if _, err := VerifyRequest(req, body, func(string) (string, error) { return "", nil }); err == nil {
+		t.Fatal("invalid Date header was accepted")
 	}
 }

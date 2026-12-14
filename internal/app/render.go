@@ -277,7 +277,9 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	}
 	p.ThemeCSS = "/themes/" + theme + ".css"
 	if p.Blog != nil {
-		p.CustomCSS = template.CSS(p.Blog.CustomCSS)
+		if css, ok := sanitizeCustomCSS(p.Blog.CustomCSS); ok {
+			p.CustomCSS = template.CSS(css)
+		}
 	}
 	if ok := r.URL.Query().Get("ok"); ok != "" {
 		p.Flash = a.i18n.T(lang, ok)

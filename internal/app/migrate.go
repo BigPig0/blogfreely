@@ -111,8 +111,17 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 			continue
 		}
 		hash := u.password
-		if !strings.HasPrefix(hash, "$2") {
-			hash, _ = security.HashPassword("changeme-" + username)
+		if !usablePasswordHash(hash) {
+			var err error
+			hash, err = randomPasswordHash()
+			if err != nil {
+				a.log.Warn("migrate user", "username", username, "err", err)
+				skipped++
+				continue
+			}
+			status = "disabled"
+			a.log.Warn("imported user has no usable password hash; account disabled until an administrator resets it",
+				"username", username)
 		}
 		nu := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: username,
 			Role: role, Status: status, Language: lang, EmailVerified: true}
@@ -437,17 +446,27 @@ func (a *App) MigrateArtalk(path string, dryRun bool) error {
 		if u.isAdmin == 1 {
 			role = "admin"
 		}
-		hash := strings.TrimPrefix(u.pass, "(bcrypt)")
-		if !strings.HasPrefix(hash, "$2") {
-			hash, _ = security.HashPassword("changeme-" + username)
-		}
 		if dryRun {
 			fmt.Printf("user %-20s -> %s (%s)\n", u.name, email, role)
 			created++
 			continue
 		}
+		hash := strings.TrimPrefix(u.pass, "(bcrypt)")
+		status := "active"
+		if !usablePasswordHash(hash) {
+			var err error
+			hash, err = randomPasswordHash()
+			if err != nil {
+				a.log.Warn("migrate Artalk user", "name", u.name, "err", err)
+				skipped++
+				continue
+			}
+			status = "disabled"
+			a.log.Warn("imported Artalk user has no usable password hash; account disabled until an administrator resets it",
+				"name", u.name)
+		}
 		nu := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: u.name,
-			Role: role, Status: "active", Language: a.defaultLang(), EmailVerified: true}
+			Role: role, Status: status, Language: a.defaultLang(), EmailVerified: true}
 		id, err := a.store.CreateUser(nu)
 		if err != nil {
 			a.log.Warn("migrate Artalk user", "name", u.name, "err", err)
@@ -698,4 +717,21 @@ func parseOldTime(s string) string {
 
 func parseWFTime(s string) string {
 	return parseOldTime(s)
+}
+
+// usablePasswordHash reports whether hash is in a format VerifyPassword can
+// check. Anything else cannot be used to authenticate the imported account.
+func usablePasswordHash(hash string) bool {
+	return strings.HasPrefix(hash, "$2") || strings.HasPrefix(hash, "$argon2")
+}
+
+// randomPasswordHash creates a password nobody knows, for accounts whose
+// original password hash cannot be migrated. The account is disabled so the
+// random value is never a usable login by itself.
+func randomPasswordHash() (string, error) {
+	token, err := security.RandomToken(32)
+	if err != nil {
+		return "", err
+	}
+	return security.HashPassword(token)
 }

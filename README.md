@@ -83,8 +83,8 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 | `session_days` | `30` | 登录会话有效期（天） |
 | `registration_open` | `false` | 是否开放注册 |
 | `max_upload_mb` | `10` | 单个上传文件上限（MB） |
-| `behind_proxy` | `true` | 反向代理部署，取 `X-Real-IP` / `X-Forwarded-For` 作为客户端 IP |
-| `smtp.*` | `587` / `starttls` | 发信配置；`enabled=false` 时验证信、密码重置、Newsletter 降级 |
+| `behind_proxy` | `false` | 仅在置于可信反向代理之后时启用；启用后信任 `X-Real-IP` / `X-Forwarded-For`，直接暴露时应保持 `false` |
+| `smtp.*` | `587` / `starttls` | 发信配置；`tls_mode` 为 `auto`/`starttls`/`tls`/`none`，`auto` 与 `starttls` 都要求服务器支持 STARTTLS，不会静默降级为明文 |
 | `federation.enabled` | `true` | ActivityPub 联邦开关；`software` 为 NodeInfo 上报的软件标识 |
 
 最小配置示例：
@@ -183,4 +183,4 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 
 ## 部署
 
-二进制 + 配置文件 + 数据目录三件套即可运行。建议置于反向代理之后（`behind_proxy: true`），`base_url` 使用 HTTPS 时会话 Cookie 自动带 `Secure` 标志。存活探测使用 `GET /healthz`。
+二进制 + 配置文件 + 数据目录三件套即可运行。建议置于可信反向代理之后（`behind_proxy: true`，并确保只有代理能访问监听端口），`base_url` 使用 HTTPS 时会话 Cookie 自动带 `Secure` 标志。存活探测使用 `GET /healthz`。

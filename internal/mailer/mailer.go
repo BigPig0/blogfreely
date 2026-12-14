@@ -103,12 +103,14 @@ func (m *Mailer) deliver(from string, to []string, msg []byte) error {
 	}
 	defer c.Close()
 	if mode != "none" {
-		if ok, _ := c.Extension("STARTTLS"); ok {
-			if err := c.StartTLS(&tls.Config{ServerName: m.cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
-				return err
-			}
-		} else if mode == "starttls" {
+		// auto and starttls both require STARTTLS. Silently sending mail in
+		// clear text after a failed upgrade would expose reset links and
+		// newsletter contents.
+		if ok, _ := c.Extension("STARTTLS"); !ok {
 			return errors.New("smtp server does not support STARTTLS")
+		}
+		if err := c.StartTLS(&tls.Config{ServerName: m.cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
+			return err
 		}
 	}
 	return m.sendWithClient(c, from, to, msg)

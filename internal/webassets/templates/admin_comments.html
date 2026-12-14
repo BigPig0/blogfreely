@@ -39,7 +39,7 @@
           <button class="btn btn-sm btn-ghost" type="submit">{{t "admin.mark_spam"}}</button>
         </form>
         {{end}}
-        <form method="post" action="{{$base}}/comments/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+        <form method="post" action="{{$base}}/comments/{{.ID}}/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
         </form>

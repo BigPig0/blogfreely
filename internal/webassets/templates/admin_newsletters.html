@@ -19,7 +19,7 @@
         <td>{{date .CreatedAt}}</td>
         <td class="row-actions">
           <a class="btn btn-sm" href="/admin/newsletters/{{.ID}}">{{t "common.edit"}}</a>
-          <form method="post" action="/admin/newsletters/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <form method="post" action="/admin/newsletters/{{.ID}}/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
           </form>

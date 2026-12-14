@@ -23,7 +23,7 @@
 {{else}}
 <p class="muted">{{t "me.no_more_blogs"}}</p>
 {{end}}
-{{if not .IsAdminArea}}
+{{if and (not .IsAdminArea) .IsAdmin}}
 <section class="panel">
   <h2>{{t "admin.comments"}}</h2>
   <form method="post" action="{{$base}}/blogs/comments" class="stack">

@@ -67,12 +67,30 @@ func VerifyRequest(r *http.Request, body []byte, getKey func(keyID string) (stri
 	}
 	hasDigest := false
 	hasDate := false
+	hasCreated := false
+	hasTarget := false
+	hasHost := false
 	for _, h := range headers {
-		switch h {
+		switch strings.ToLower(h) {
 		case "digest":
 			hasDigest = true
 		case "date":
 			hasDate = true
+		case "(created)":
+			hasCreated = true
+		case "(request-target)":
+			hasTarget = true
+		case "host":
+			hasHost = true
+		}
+	}
+	if !hasTarget || !hasHost {
+		return nil, errors.New("signature must cover (request-target) and host")
+	}
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		if !hasDigest {
+			return nil, errors.New("signature must cover digest for requests with a body")
 		}
 	}
 	if hasDigest {
@@ -80,11 +98,26 @@ func VerifyRequest(r *http.Request, body []byte, getKey func(keyID string) (stri
 			return nil, err
 		}
 	}
+	if !hasDate && !hasCreated {
+		return nil, errors.New("signature must cover date or (created)")
+	}
 	if hasDate {
-		if d, err := http.ParseTime(r.Header.Get("Date")); err == nil {
-			if time.Since(d) > 12*time.Hour || time.Until(d) > 2*time.Hour {
-				return nil, errors.New("date outside acceptable window")
-			}
+		d, err := http.ParseTime(r.Header.Get("Date"))
+		if err != nil {
+			return nil, errors.New("invalid Date header")
+		}
+		if time.Since(d) > 12*time.Hour || time.Until(d) > 2*time.Hour {
+			return nil, errors.New("date outside acceptable window")
+		}
+	}
+	if hasCreated {
+		created, err := strconv.ParseInt(params["created"], 10, 64)
+		if err != nil {
+			return nil, errors.New("invalid (created) value")
+		}
+		t := time.Unix(created, 0)
+		if time.Since(t) > 12*time.Hour || time.Until(t) > 2*time.Hour {
+			return nil, errors.New("(created) outside acceptable window")
 		}
 	}
 	pemKey, err := getKey(keyID)

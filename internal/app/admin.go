@@ -626,7 +626,12 @@ func (a *App) adminBlogUpdate(w http.ResponseWriter, r *http.Request) {
 	if th := r.FormValue("theme"); validThemeName(th) {
 		b.Theme = th
 	}
-	b.CustomCSS = r.FormValue("custom_css")
+	css, ok := sanitizeCustomCSS(r.FormValue("custom_css"))
+	if !ok {
+		areaRedirect(w, r, "/blogs?err=error.bad_request")
+		return
+	}
+	b.CustomCSS = css
 	b.Language = r.FormValue("language")
 	b.APEnabled = r.FormValue("ap_enabled") == "1"
 	if b.APEnabled && b.APPrivateKey == "" {
@@ -826,11 +831,11 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 
 // ---------- member blog comments ----------
 
-// meBlogCommentsSave stores the comment options shown on the member's blogs
-// page. They are site-wide switches, but that page is where members manage
-// how their own blogs accept comments.
+// meBlogCommentsSave stores the site-wide comment switches shown on the blogs
+// page. The switches affect every blog, so only administrators may change
+// them.
 func (a *App) meBlogCommentsSave(w http.ResponseWriter, r *http.Request) {
-	if a.requireUser(w, r) == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	kv := map[string]string{

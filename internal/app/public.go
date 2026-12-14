@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"blogfreely/internal/i18n"
 )
 
 const postsPerPage = 10
@@ -118,10 +120,15 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(title, a.siteName()) {
 		title += " — " + a.siteName()
 	}
+	lang := ""
+	if blog.Language != "" {
+		lang = i18n.Normalize(blog.Language)
+	}
 	a.render(w, r, 200, "blog", &Page{
 		Title:       title,
 		Description: blog.Description,
 		Blog:        blog,
+		Lang:        lang,
 		Posts:       posts,
 		Pagination:  paginate(r, total, postsPerPage, page),
 		Followers:   followers,

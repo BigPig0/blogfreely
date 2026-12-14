@@ -153,3 +153,36 @@ func TestSetBackupRoleRejectsInvalidJSON(t *testing.T) {
 		t.Fatalf("file changed after error: %s", after)
 	}
 }
+
+func TestBehindProxyDefaultsOff(t *testing.T) {
+	cfg := Default()
+	cfg.BaseURL = "https://example.com"
+	if err := cfg.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BehindProxy {
+		t.Fatal("behind_proxy should default to false so client headers are not trusted")
+	}
+}
+
+func TestSMTPTLSModeValidation(t *testing.T) {
+	cfg := Default()
+	cfg.BaseURL = "https://example.com"
+	cfg.SMTP.TLSMode = "SSL"
+	if err := cfg.normalize(); err == nil {
+		t.Fatal("expected an invalid tls_mode error")
+	}
+	cfg.SMTP.TLSMode = "STARTTLS"
+	if err := cfg.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SMTP.TLSMode != "starttls" {
+		t.Fatalf("tls_mode = %q", cfg.SMTP.TLSMode)
+	}
+	for _, mode := range []string{"auto", "tls", "none"} {
+		cfg.SMTP.TLSMode = mode
+		if err := cfg.normalize(); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}

@@ -31,7 +31,7 @@
             <button class="btn btn-sm" type="submit">{{t "admin.confirm_subscriber"}}</button>
           </form>
           {{end}}
-          <form method="post" action="/admin/subscribers/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <form method="post" action="/admin/subscribers/{{.ID}}/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
           </form>

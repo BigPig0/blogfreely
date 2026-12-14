@@ -19,7 +19,7 @@
       <div class="small muted">{{formatBytes .Size}} · {{.Uploader}}</div>
       <div class="media-actions">
         <button class="linklike copy-btn" type="button" data-copy="{{$.BaseURL}}/media/{{.Path}}">{{t "common.copy"}}</button>
-        <form method="post" action="{{$base}}/media/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+        <form method="post" action="{{$base}}/media/{{.ID}}/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
         </form>

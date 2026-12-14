@@ -323,7 +323,7 @@ func (a *App) apActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := a.store.PostByID(num)
-	if err != nil || p.BlogID != b.ID {
+	if err != nil || p.BlogID != b.ID || p.Status != "published" {
 		http.NotFound(w, r)
 		return
 	}

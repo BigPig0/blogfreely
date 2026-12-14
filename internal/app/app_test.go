@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -160,15 +161,39 @@ func (s *testSite) csrfFrom(t *testing.T, path string) string {
 
 func (s *testSite) login(t *testing.T) {
 	t.Helper()
+	s.loginAs(t, testAdminUser, testAdminPassword)
+}
+
+func (s *testSite) loginAs(t *testing.T, username, password string) {
+	t.Helper()
 	csrf := s.csrfFrom(t, "/login")
 	resp, body := s.postForm(t, "/login", url.Values{
 		"csrf":     {csrf},
-		"login":    {testAdminUser},
-		"password": {testAdminPassword},
+		"login":    {username},
+		"password": {password},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("login status %d: %s", resp.StatusCode, body)
 	}
+}
+
+func (s *testSite) createMember(t *testing.T, username, password string) *model.User {
+	t.Helper()
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &model.User{
+		Username: username, Email: username + "@example.com", PasswordHash: hash,
+		DisplayName: username, Role: "author", Status: "active",
+		Language: "en", EmailVerified: true,
+	}
+	id, err := s.store.CreateUser(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.ID = id
+	return u
 }
 
 func TestHealthz(t *testing.T) {
@@ -383,5 +408,171 @@ func TestMediaPathTraversalIsRejected(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "secret") {
 		t.Fatal("media handler served a file outside the media directory")
+	}
+}
+
+func TestSanitizeNext(t *testing.T) {
+	safe := map[string]string{
+		"/posts/1":        "/posts/1",
+		"/search?q=hello": "/search?q=hello",
+	}
+	for in, want := range safe {
+		if got := sanitizeNext(in); got != want {
+			t.Errorf("sanitizeNext(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{
+		"", "https://evil.example", "//evil.example", "/\\evil.example",
+		"/\nevil", "javascript:alert(1)",
+	} {
+		if got := sanitizeNext(in); got != "" {
+			t.Errorf("sanitizeNext(%q) = %q, want empty", in, got)
+		}
+	}
+}
+
+func TestSanitizeCustomCSS(t *testing.T) {
+	if _, ok := sanitizeCustomCSS("body { color: #333; } a > b { color: red; }"); !ok {
+		t.Fatal("valid CSS was rejected")
+	}
+	for _, css := range []string{
+		"</style><script>alert(1)</script>",
+		"@import url(https://evil.example/x.css);",
+		"body { width: expression(alert(1)); }",
+		"a { background: url(javascript:alert(1)); }",
+		"body { behavior: url(x.htc); }",
+		"body\x00 { color: red }",
+	} {
+		if _, ok := sanitizeCustomCSS(css); ok {
+			t.Errorf("unsafe CSS was accepted: %q", css)
+		}
+	}
+}
+
+func TestCSRFExemptionDoesNotCoverComments(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "inbox", Title: "Inbox",
+		ContentHTML: "<p>body</p>", ContentText: "body", Status: "published",
+		PublishedAt: "2026-01-01T00:00:00Z",
+	}
+	if _, err := site.store.CreatePost(post); err != nil {
+		t.Fatal(err)
+	}
+	// Fetch the page first so a CSRF cookie exists; the missing token, not the
+	// missing cookie, must be what rejects the request.
+	if resp, _ := site.get(t, "/"+blog.Alias+"/inbox"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("post page status = %d", resp.StatusCode)
+	}
+	resp, _ := site.postForm(t, "/comment/"+blog.Alias+"/inbox", url.Values{
+		"content": {"forged"},
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("comment without a token = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestMemberCannotChangeSiteCommentSettings(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	site.createMember(t, "member", "member-password")
+	site.loginAs(t, "member", "member-password")
+	csrf := site.csrfFrom(t, "/me/blogs")
+	resp, _ := site.postForm(t, "/me/blogs/comments", url.Values{
+		"csrf":             {csrf},
+		"comments_enabled": {"0"},
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member comment settings status = %d, want 403", resp.StatusCode)
+	}
+	if got := site.store.Setting("comments_enabled", ""); got != "1" {
+		t.Fatalf("comments_enabled = %q, want unchanged", got)
+	}
+}
+
+func TestAdminCanChangeSiteCommentSettings(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	site.login(t)
+	csrf := site.csrfFrom(t, "/me/blogs")
+	resp, _ := site.postForm(t, "/me/blogs/comments", url.Values{
+		"csrf":             {csrf},
+		"comments_enabled": {"0"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("admin comment settings status = %d", resp.StatusCode)
+	}
+	if got := site.store.Setting("comments_enabled", ""); got != "0" {
+		t.Fatalf("comments_enabled = %q", got)
+	}
+}
+
+func TestDisabledUserAPITokenIsRejected(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	user := site.createMember(t, "apiuser", "apiuser-password")
+	raw := "disabled-token"
+	if err := site.store.CreateAPIToken(user.ID, "cli", security.TokenHash(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.store.SetUserRoleStatus(user.ID, "author", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, site.server.URL+"/api/v1/me", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Token "+raw)
+	resp, err := site.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestActivityPubHidesDrafts(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blog := &model.Blog{
+		OwnerID: user.ID, Alias: "draft-blog", Title: "Drafts", APEnabled: true,
+		Language: "en",
+	}
+	blogID, err := site.store.CreateBlog(blog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blog.ID = blogID
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "secret", Title: "Secret draft",
+		ContentHTML: "<p>not published</p>", ContentText: "not published",
+		Status: "draft",
+	}
+	postID, err := site.store.CreatePost(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := site.get(t, "/ap/draft-blog/activities/create-"+strconv.FormatInt(postID, 10))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("draft activity status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestCSVSafe(t *testing.T) {
+	for _, value := range []string{"=cmd", "+1", "-1", "@SUM", "\tfoo", "\rfoo"} {
+		if got := csvSafe(value); !strings.HasPrefix(got, "'") {
+			t.Errorf("csvSafe(%q) = %q, want a leading quote", value, got)
+		}
+	}
+	if got := csvSafe("normal@example.com"); got != "normal@example.com" {
+		t.Errorf("csvSafe changed a safe value: %q", got)
 	}
 }

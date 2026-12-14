@@ -185,7 +185,7 @@ func (a *App) adminSubscribersCSV(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{"email", "name", "status", "created_at", "confirmed_at"})
 	for _, s := range subs {
-		_ = cw.Write([]string{s.Email, s.Name, s.Status, s.CreatedAt, s.ConfirmedAt})
+		_ = cw.Write([]string{csvSafe(s.Email), csvSafe(s.Name), s.Status, s.CreatedAt, s.ConfirmedAt})
 	}
 	cw.Flush()
 }
@@ -430,4 +430,17 @@ func (a *App) autoNewsletter(post *model.Post) {
 		}
 		_ = a.store.MarkNewsletterSent(id, okCount, failCount)
 	}()
+}
+
+// csvSafe prevents a spreadsheet from evaluating subscriber-provided fields
+// as formulas.
+func csvSafe(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
 }

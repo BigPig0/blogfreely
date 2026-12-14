@@ -65,7 +65,7 @@
         <td>{{.name}}</td>
         <td>{{date .created}}</td>
         <td>
-          <form method="post" action="{{$base}}/profile/tokens/delete" class="inline-form" onsubmit="return confirm('{{t "common.confirm_delete"}}')">
+          <form method="post" action="{{$base}}/profile/tokens/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <input type="hidden" name="name" value="{{.name}}">
             <button class="linklike danger" type="submit">{{t "common.delete"}}</button>

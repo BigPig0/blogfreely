@@ -24,6 +24,17 @@
     });
   });
 
+  // Forms with data-confirm ask before submitting. Inline onsubmit handlers
+  // are blocked by the Content-Security-Policy.
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || !form.getAttribute) return;
+    var message = form.getAttribute("data-confirm");
+    if (message && !window.confirm(message)) {
+      event.preventDefault();
+    }
+  }, true);
+
   // Auto-resize comment textareas.
   document.querySelectorAll(".comment-form textarea").forEach(function (ta) {
     ta.addEventListener("input", function () {

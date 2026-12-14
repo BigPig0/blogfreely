@@ -427,7 +427,16 @@ func pageParam(r *http.Request) int {
 }
 
 func sanitizeNext(next string) string {
+	next = strings.TrimSpace(next)
 	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return ""
+	}
+	// Browsers treat /\evil.example as //evil.example.
+	if strings.ContainsAny(next, "\\\r\n\x00") {
+		return ""
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.IsAbs() || u.Scheme != "" || u.Host != "" {
 		return ""
 	}
 	return next

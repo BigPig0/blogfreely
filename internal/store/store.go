@@ -131,7 +131,13 @@ func (s *Store) SetPassword(id int64, hash string) error {
 
 func (s *Store) SetUserRoleStatus(id int64, role, status string) error {
 	_, err := s.DB.Exec(`UPDATE users SET role=?, status=?, updated_at=? WHERE id=?`, role, status, nowRFC(), id)
-	return err
+	if err != nil || status == "active" {
+		return err
+	}
+	// A disabled account must not keep usable credentials.
+	_, _ = s.DB.Exec(`DELETE FROM api_tokens WHERE user_id=?`, id)
+	_, _ = s.DB.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
+	return nil
 }
 
 func (s *Store) SetUserBlogPolicy(id int64, canCreate bool, maxBlogs int) error {
@@ -324,7 +330,8 @@ func (s *Store) CreateAPIToken(userID int64, name, hash string) error {
 
 func (s *Store) UserByAPIToken(hash string) (*model.User, error) {
 	var uid int64
-	err := s.DB.QueryRow(`SELECT user_id FROM api_tokens WHERE token_hash=?`, hash).Scan(&uid)
+	err := s.DB.QueryRow(`SELECT u.id FROM api_tokens t JOIN users u ON u.id=t.user_id
+		WHERE t.token_hash=? AND u.status='active'`, hash).Scan(&uid)
 	if err != nil {
 		return nil, err
 	}

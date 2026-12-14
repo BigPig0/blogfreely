@@ -101,7 +101,7 @@ func Default() Config {
 		SessionDays:      30,
 		RegistrationOpen: false,
 		MaxUploadMB:      10,
-		BehindProxy:      true,
+		BehindProxy:      false,
 		SMTP:             SMTP{Port: 587, TLSMode: "starttls"},
 		Federation:       Federation{Enabled: true, Software: "blogfreely"},
 	}
@@ -234,8 +234,14 @@ func (c *Config) normalize() error {
 	if c.SMTP.Port == 0 {
 		c.SMTP.Port = 587
 	}
+	c.SMTP.TLSMode = strings.ToLower(strings.TrimSpace(c.SMTP.TLSMode))
 	if c.SMTP.TLSMode == "" {
 		c.SMTP.TLSMode = "starttls"
+	}
+	switch c.SMTP.TLSMode {
+	case "auto", "starttls", "tls", "none":
+	default:
+		return fmt.Errorf("smtp.tls_mode must be auto, starttls, tls or none, got %q", c.SMTP.TLSMode)
 	}
 	if c.SMTP.Enabled && c.SMTP.Host == "" {
 		return errors.New("smtp.enabled is true but smtp.host is empty")

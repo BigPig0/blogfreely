@@ -26,7 +26,7 @@
 <div class="panel">
   <h3>{{t "admin.send_newsletter"}}</h3>
   {{if eq .Newsletter.Status "draft"}}
-  <form method="post" action="/admin/newsletters/{{.Newsletter.ID}}/send" onsubmit="return confirm('{{t "admin.send_newsletter"}}?')">
+  <form method="post" action="/admin/newsletters/{{.Newsletter.ID}}/send" data-confirm="{{t "admin.send_newsletter"}}?">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <button class="btn" type="submit">{{t "common.send"}}</button>
   </form>
