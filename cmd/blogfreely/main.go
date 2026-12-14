@@ -20,6 +20,7 @@ import (
 	"blogfreely/internal/config"
 	"blogfreely/internal/db"
 	"blogfreely/internal/remotepull"
+	"blogfreely/internal/remotepush"
 	"blogfreely/internal/replica"
 	"blogfreely/internal/store"
 )
@@ -52,6 +53,10 @@ func run(args []string) error {
 		return cmdStandby(args[1:])
 	case "pull":
 		return cmdPull(args[1:])
+	case "sync-push":
+		return cmdSyncPush(args[1:])
+	case "sync-receive":
+		return cmdSyncReceive(args[1:])
 	case "promote":
 		return cmdPromote(args[1:])
 	case "status":
@@ -79,6 +84,8 @@ Usage:
   blogfreely restore [-config blogfreely.json] [-snapshot KEY] [-force] [-media=true]
   blogfreely standby [-config blogfreely.json]
   blogfreely pull    [-config blogfreely.json]
+  blogfreely sync-push   [-config blogfreely.json] [-url URL] [-token TOKEN]
+  blogfreely sync-receive [-config blogfreely.json] [-listen ADDR] [-bootstrap-token TOKEN]
   blogfreely promote [-config blogfreely.json] [-force] [-no-restore] [-media=true]
   blogfreely status  [-config blogfreely.json] [-remote]
   blogfreely version
@@ -94,6 +101,12 @@ Alternatively a replica can pull directly from a primary site with "pull":
 configure the remote site URL and API token in the admin settings of the
 replica (sync_remote_url / sync_remote_token); the remote must run a version
 with the export API.
+
+A redeployed primary can be restored from the backup site with "sync-push":
+the backup site dials out to the public address and pushes its snapshot and
+media through the import API, so the backup needs no public address of its
+own. The receiving side runs "sync-receive" while the web service is
+stopped; transfers are incremental and resume after interruptions.
 `)
 }
 
@@ -426,6 +439,100 @@ func cmdPull(args []string) error {
 	fmt.Printf("pull complete: sha256=%s bytes=%d media=%d changed=%v\n",
 		res.SnapshotSHA, res.Bytes, res.MediaFiles, res.Changed)
 	return nil
+}
+
+// cmdSyncPush restores a remote (re)deployed site from the local backup.
+// It runs on the backup site, which dials out to the public address because
+// the backup itself has no public IP. The remote URL and token default to
+// the settings used by pull, so one configuration serves both directions.
+func cmdSyncPush(args []string) error {
+	fs := flag.NewFlagSet("sync-push", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	url := fs.String("url", "", "remote site URL (default: sync_remote_url setting)")
+	token := fs.String("token", "", "remote admin API token (default: sync_remote_token setting)")
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	log := logger()
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	st := store.New(database)
+	if *url == "" {
+		*url = st.Setting("sync_remote_url", "")
+	}
+	if *token == "" {
+		*token = st.Setting("sync_remote_token", "")
+	}
+	database.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	res, err := remotepush.Push(ctx, remotepush.PushOptions{
+		BaseURL:  *url,
+		Token:    *token,
+		DBPath:   cfg.DBPath,
+		MediaDir: cfg.MediaDir(),
+	}, log)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("push complete: snapshot_pushed=%v snapshot_skipped=%v media_files=%d media_skipped=%v\n",
+		res.SnapshotPushed, res.SnapshotSkipped, res.MediaFiles, res.MediaSkipped)
+	return nil
+}
+
+// cmdSyncReceive runs the restore receiver on a (re)deployed primary while
+// its web service is stopped. The backup site pushes into it; when the
+// transfer is done, stop this command and start serve as usual.
+func cmdSyncReceive(args []string) error {
+	fs := flag.NewFlagSet("sync-receive", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	listen := fs.String("listen", "127.0.0.1:8080", "listen address of the restore receiver")
+	bootstrap := fs.String("bootstrap-token", "", "extra token accepted while the site database is still empty")
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	receiver, err := remotepush.NewReceiver(remotepush.ReceiverConfig{
+		Token:    *bootstrap,
+		DataDir:  cfg.DataDir,
+		DBPath:   cfg.DBPath,
+		MediaDir: cfg.MediaDir(),
+	})
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           receiver,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,
+		IdleTimeout:       120 * time.Second,
+	}
+	log := logger()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("restore receiver listening", "addr", *listen)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		log.Info("shutting down")
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
 }
 
 func checkPromoteRole(role string, force bool) error {

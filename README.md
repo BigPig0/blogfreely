@@ -194,6 +194,30 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 schema 版本），通过后原子替换本地库并同步媒体；快照与上次相同时跳过替换。
 拉取前需停止本地 `serve`/`standby`（数据目录文件锁互斥）。备节点自身的
 `sync_remote_url` / `sync_remote_token` 设置会在每次应用快照后写回，不会随快照丢失。
+媒体走增量传输：备节点先取媒体清单（逐文件 SHA-256），只下载缺失或变化的文件，
+单个文件的中断传输用 HTTP Range 续传；快照一致时整个快照跳过。
+
+### 从备份站点还原（公网站点重新部署）
+
+备份站点通常在 NAT 之后没有公网地址，因此还原方向由**备份站点主动发起**：
+公网站点重新部署后先运行 `sync-receive`（此时 `serve` 停止），备份站点运行
+`sync-push` 连接公网地址推送数据。
+
+```bash
+# 公网站点（重新部署后、serve 启动前；仅监听本机，由反代/防火墙控制访问）
+blogfreely sync-receive -config blogfreely.json -listen 127.0.0.1:8080 \
+      -bootstrap-token <临时令牌>   # 站点库为空时的接收端鉴权令牌；库恢复后管理员 API Token 亦可
+
+# 备份站点（地址与 Token 缺省取 sync_remote_url / sync_remote_token 设置）
+blogfreely sync-push -config blogfreely.json
+```
+
+传输按 2 MiB 分块，接收端逐块落盘并回报偏移，中断后重跑 `sync-push` 即从未完成
+的偏移继续（断点续传）。接收端在 `/api/v1/import/status` 报告自身数据库 SHA-256
+与媒体清单：数据库一致时整个快照跳过；媒体按文件 SHA-256 只传缺失或变化的文件
+（增量传输）。快照提交前执行与 `restore` 相同的完整校验，通过后原子替换数据库；
+提交时若 `serve`/`standby` 仍持有数据锁会明确拒绝，先停掉它们再推送。
+数据库按快照整体跳过、不做页级差量；需要页级增量意味着该上 WAL 级复制了。
 
 ## 第三方
 

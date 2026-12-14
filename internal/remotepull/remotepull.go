@@ -1,11 +1,12 @@
 // Package remotepull pulls a complete copy of a remote blogfreely site
 // (SQLite snapshot plus media) over its admin export API and applies it to
-// the local data directory. It is the transport for replica setups where
-// the standby cannot reach object storage but can reach the primary.
+// the local data directory. Transfers are incremental — the media inventory
+// is diffed so only missing or changed files travel, identical snapshots
+// are skipped entirely — and resumable — interrupted downloads continue at
+// their byte offset via HTTP range requests.
 package remotepull
 
 import (
-	"archive/tar"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,7 +17,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,7 +38,7 @@ type Options struct {
 type Result struct {
 	SnapshotSHA string
 	Bytes       int64
-	MediaFiles  int
+	MediaFiles  int  // downloaded this run
 	Changed     bool // the local database was replaced
 }
 
@@ -60,10 +60,7 @@ func (o Options) validate() error {
 }
 
 // Pull fetches the snapshot and media from the remote site, verifies them,
-// and atomically applies them to the local data directory. The remote URL
-// and token from the options are written back into the applied database, so
-// a repeated run keeps reading its configuration even though the snapshot
-// replaced the settings table.
+// and atomically applies them to the local data directory.
 func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 	var result Result
 	if err := o.validate(); err != nil {
@@ -78,25 +75,24 @@ func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 		}
 	}
 
-	// ---- snapshot ----
+	// ---- snapshot (resumable) ----
 	// Download next to the target database so the final rename is atomic
 	// within one filesystem.
-	snap, sha, size, err := download(ctx, client, base+"/api/v1/export/snapshot", o.Token, filepath.Dir(o.DBPath), "pull-*.db")
+	snapPath := filepath.Join(filepath.Dir(o.DBPath), "pull-snapshot.part")
+	sha, size, err := downloadResumable(ctx, client,
+		base+"/api/v1/export/snapshot", o.Token, snapPath)
 	if err != nil {
 		return result, fmt.Errorf("download snapshot: %w", err)
 	}
-	defer os.Remove(snap)
-	if sha == "" {
-		return result, errors.New("remote did not send X-Snapshot-SHA256")
-	}
 	result.SnapshotSHA, result.Bytes = sha, size
+	defer os.Remove(snapPath)
 
-	if err := db.Verify(snap); err != nil {
+	if err := db.Verify(snapPath); err != nil {
 		return result, fmt.Errorf("verify snapshot: %w", err)
 	}
 
-	// ---- media ----
-	files, err := pullMedia(ctx, client, base+"/api/v1/export/media", o.Token, o.MediaDir)
+	// ---- media (incremental) ----
+	files, err := pullMediaIncremental(ctx, client, base, o.Token, o.MediaDir, log)
 	if err != nil {
 		return result, fmt.Errorf("download media: %w", err)
 	}
@@ -124,13 +120,16 @@ func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 				return result, err
 			}
 		}
-		applied := filepath.Join(filepath.Dir(snap), "applied.db")
-		if err := os.Rename(snap, applied); err != nil {
+		applied := filepath.Join(filepath.Dir(snapPath), "applied.db")
+		if err := os.Rename(snapPath, applied); err != nil {
 			return result, err
 		}
 		if err := os.Rename(applied, o.DBPath); err != nil {
 			return result, err
 		}
+		// db.Verify opened the snapshot, leaving WAL companions behind.
+		_ = os.Remove(snapPath + "-wal")
+		_ = os.Remove(snapPath + "-shm")
 		// The applied snapshot carries the remote's settings table. Keep
 		// this replica's own pull configuration so the next run still knows
 		// where to fetch from.
@@ -149,103 +148,6 @@ func Pull(ctx context.Context, o Options, log *slog.Logger) (Result, error) {
 	return result, nil
 }
 
-// download fetches url into a new temp file in dir and verifies its SHA-256
-// against the X-Snapshot-SHA256 header.
-func download(ctx context.Context, client *http.Client, url, token, dir, pattern string) (path, sha string, size int64, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", "", 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", "", 0, fmt.Errorf("status %s", resp.Status)
-	}
-	f, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		return "", "", 0, err
-	}
-	path = f.Name()
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), resp.Body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(path)
-		return "", "", 0, err
-	}
-	got := hex.EncodeToString(hash.Sum(nil))
-	if want := resp.Header.Get("X-Snapshot-SHA256"); want != "" && want != got {
-		os.Remove(path)
-		return "", "", 0, fmt.Errorf("sha256 mismatch: got %s want %s", got, want)
-	}
-	return path, got, n, nil
-}
-
-// pullMedia streams a tar of the remote media directory into the local
-// media directory. Only plain regular files are extracted and every name
-// is confined to that directory.
-func pullMedia(ctx context.Context, client *http.Client, url, token, mediaDir string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("status %s", resp.Status)
-	}
-
-	tr := tar.NewReader(resp.Body)
-	count := 0
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			return count, nil
-		}
-		if err != nil {
-			return count, err
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		name := path.Clean("/" + hdr.Name) // anchored; drops any .. segments
-		if name == "/" || strings.HasSuffix(name, "/") {
-			continue
-		}
-		dest := filepath.Join(mediaDir, filepath.FromSlash(strings.TrimPrefix(name, "/")))
-		if !strings.HasPrefix(dest, filepath.Clean(mediaDir)+string(os.PathSeparator)) {
-			return count, fmt.Errorf("media entry escapes media dir: %s", hdr.Name)
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
-			return count, err
-		}
-		f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777)|0o600)
-		if err != nil {
-			return count, err
-		}
-		if _, err := io.Copy(f, tr); err != nil {
-			f.Close()
-			return count, err
-		}
-		if err := f.Close(); err != nil {
-			return count, err
-		}
-		count++
-	}
-}
-
-func statePath(dataDir string) string { return filepath.Join(dataDir, "pull-state.json") }
-
 // keepPullSettings writes sync_remote_url and sync_remote_token back into
 // the freshly applied database.
 func keepPullSettings(o Options) error {
@@ -259,13 +161,256 @@ func keepPullSettings(o Options) error {
 	return err
 }
 
+// downloadResumable fetches url, continuing an earlier partial download in
+// path via an HTTP range request, and verifies the assembled file against
+// the X-Snapshot-SHA256 header. On success the partial file holds the
+// complete content.
+func downloadResumable(ctx context.Context, client *http.Client, url, token, path string) (sha string, size int64, err error) {
+	var offset int64
+	if info, err := os.Stat(path); err == nil {
+		offset = info.Size()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+
+	switch {
+	case resp.StatusCode == http.StatusPartialContent && offset > 0:
+		// resume at offset
+	case resp.StatusCode == http.StatusOK:
+		offset = 0 // remote cannot serve ranges or has new content
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return "", 0, err
+		}
+	default:
+		return "", 0, fmt.Errorf("status %s", resp.Status)
+	}
+
+	want := resp.Header.Get("X-Snapshot-SHA256")
+	if want == "" {
+		return "", 0, errors.New("remote did not send X-Snapshot-SHA256")
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	hash := sha256.New()
+	var written int64
+	if offset > 0 {
+		// The hash must cover the whole file; replay the existing bytes
+		// through the hash without re-downloading them.
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			f.Close()
+			return "", 0, err
+		}
+		r, err := os.Open(path)
+		if err != nil {
+			f.Close()
+			return "", 0, err
+		}
+		_, err = io.CopyN(hash, r, offset)
+		r.Close()
+		if err != nil {
+			f.Close()
+			return "", 0, err
+		}
+	}
+	written, err = io.Copy(io.MultiWriter(f, hash), resp.Body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", 0, err // partial file stays for the next resume
+	}
+	size = offset + written
+	got := hex.EncodeToString(hash.Sum(nil))
+	if got != want {
+		return "", 0, fmt.Errorf("sha256 mismatch: got %s want %s", got, want)
+	}
+	return got, size, nil
+}
+
+// mediaEntry mirrors the remote media inventory JSON.
+type mediaEntry struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// pullMediaIncremental diffs the remote media inventory against the local
+// media directory and downloads only missing or changed files (each with
+// range-resume support).
+func pullMediaIncremental(ctx context.Context, client *http.Client, base, token, mediaDir string, log *slog.Logger) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/export/media-inventory", nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("status %s", resp.Status)
+	}
+	var payload struct {
+		Files []mediaEntry `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return 0, err
+	}
+
+	local := map[string]string{} // path -> sha256
+	err = filepath.WalkDir(mediaDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(mediaDir, p)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		local[filepath.ToSlash(rel)] = hex.EncodeToString(h.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	downloaded := 0
+	for _, entry := range payload.Files {
+		if local[entry.Path] == entry.SHA256 {
+			continue // unchanged
+		}
+		if err := downloadMediaFile(ctx, client, base, token, mediaDir, entry); err != nil {
+			return downloaded, err
+		}
+		downloaded++
+	}
+	if downloaded > 0 {
+		log.Info("media updated", "files", downloaded)
+	}
+	return downloaded, nil
+}
+
+// downloadMediaFile fetches a single media file with range resume, writing
+// to a partial sibling file and renaming on completion.
+func downloadMediaFile(ctx context.Context, client *http.Client, base, token, mediaDir string, entry mediaEntry) error {
+	rel := filepath.FromSlash(entry.Path)
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(mediaDir, rel)), 0o750); err != nil {
+		return err
+	}
+	dest := filepath.Join(mediaDir, rel)
+	part := dest + ".part"
+
+	var offset int64
+	if info, err := os.Stat(part); err == nil {
+		offset = info.Size()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		base+"/api/v1/export/media/file?path="+pathEscape(entry.Path), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		offset = 0
+		if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else if resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("status %s", resp.Status)
+	}
+
+	hash := sha256.New()
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			f.Close()
+			return err
+		}
+		r, err := os.Open(part)
+		if err != nil {
+			f.Close()
+			return err
+		}
+		_, err = io.CopyN(hash, r, offset)
+		r.Close()
+		if err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if _, err := io.Copy(io.MultiWriter(f, hash), resp.Body); err != nil {
+		f.Close()
+		return err // partial kept; next run resumes
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); got != entry.SHA256 {
+		return fmt.Errorf("sha256 mismatch for %s", entry.Path)
+	}
+	if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(part, dest)
+}
+
+// pathEscape encodes a slash-separated media path for a query parameter.
+func pathEscape(p string) string {
+	return strings.ReplaceAll(p, "/", "%2F")
+}
+
+func statePath(dataDir string) string { return filepath.Join(dataDir, "pull-state.json") }
+
 func readState(dataDir string) (pullState, error) {
-	var s pullState
 	b, err := os.ReadFile(statePath(dataDir))
 	if err != nil {
-		return s, err
+		return pullState{}, err
 	}
-	return s, json.Unmarshal(b, &s)
+	var s pullState
+	if err := json.Unmarshal(b, &s); err != nil {
+		return pullState{}, err
+	}
+	return s, nil
 }
 
 func writeState(dataDir string, s pullState) error {

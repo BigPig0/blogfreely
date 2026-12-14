@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -85,6 +86,42 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		w.Header().Set("X-Snapshot-SHA256", hex.EncodeToString(h.Sum(nil)))
 		w.Header().Set("Content-Length", fmt.Sprint(info.Size()))
 		_, _ = io.Copy(w, f)
+	})
+	mux.HandleFunc("GET /api/v1/export/media-inventory", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		files := []map[string]any{}
+		for _, name := range []string{"hello.txt", "sub/pic.txt"} {
+			content, err := os.ReadFile(filepath.Join(srcDir, "media", filepath.FromSlash(name)))
+			if err != nil {
+				t.Errorf("read media: %v", err)
+				return
+			}
+			sum := sha256.Sum256(content)
+			files = append(files, map[string]any{
+				"path":   name,
+				"sha256": hex.EncodeToString(sum[:]),
+				"size":   len(content),
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
+	})
+	mux.HandleFunc("GET /api/v1/export/media/file", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		name := r.URL.Query().Get("path")
+		content, err := os.ReadFile(filepath.Join(srcDir, "media", filepath.FromSlash(name)))
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		_, _ = w.Write(content)
 	})
 	mux.HandleFunc("GET /api/v1/export/media", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
