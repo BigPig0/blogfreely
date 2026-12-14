@@ -198,13 +198,15 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 仓库提供 `deploy/blogfreely.service`：
 
 ```bash
+sudo useradd --system --home-dir /var/lib/blogfreely --shell /usr/sbin/nologin blogfreely
 sudo install -m 0755 blogfreely /usr/local/bin/blogfreely
 sudo install -d -o blogfreely -g blogfreely /var/lib/blogfreely
 sudo install -d -m 0750 /etc/blogfreely
 sudo install -m 0600 blogfreely.json /etc/blogfreely/blogfreely.json
-sudo install -m 0644 deploy/blogfreely.service /etc/systemd/system/blogfreely.service
-# S3/SMTP 等密钥放在 root-only 的 EnvironmentFile 中
+# 配置文件与 S3/SMTP 密钥只有服务账号可读
 sudo install -m 0600 /dev/null /etc/blogfreely/env
+sudo chown blogfreely:blogfreely /etc/blogfreely/blogfreely.json /etc/blogfreely/env
+sudo install -m 0644 deploy/blogfreely.service /etc/systemd/system/blogfreely.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now blogfreely
 ```
@@ -216,6 +218,111 @@ sudo -u blogfreely blogfreely status -config /etc/blogfreely/blogfreely.json
 sudo -u blogfreely blogfreely status -config /etc/blogfreely/blogfreely.json -remote
 journalctl -u blogfreely -f
 ```
+
+手动命令需要读取同一份配置与密钥：
+
+```bash
+sudo -u blogfreely bash -c 'set -a; . /etc/blogfreely/env; set +a; blogfreely status -config /etc/blogfreely/blogfreely.json -remote'
+```
+
+### 主备两台服务器
+
+主节点对外提供服务并按间隔上传快照；备节点只运行 `standby` 拉取快照与媒体，不监听公网端口。两台机器使用同一个桶和前缀，但各自有独立的 `data_dir`。先用独立前缀（例如 `drill`）完整演练，再切到生产前缀。
+
+主节点 `blogfreely.json` 的关键部分：
+
+```json
+{
+  "listen": "127.0.0.1:8080",
+  "base_url": "https://blog.example.com",
+  "data_dir": "/var/lib/blogfreely/data",
+  "behind_proxy": true,
+  "backup": {
+    "enabled": true,
+    "role": "primary",
+    "interval_minutes": 5,
+    "retention": 24,
+    "s3": {
+      "endpoint": "https://s3.example.com",
+      "region": "us-east-1",
+      "bucket": "blogfreely-backup",
+      "prefix": "drill",
+      "server_side_encryption": "AES256",
+      "virtual_host": false
+    }
+  }
+}
+```
+
+备节点只改 `role`（并保留同样的桶、前缀和 `data_dir`）：
+
+```json
+"backup": {
+  "enabled": true,
+  "role": "standby",
+  "poll_seconds": 30,
+  "retention": 24,
+  "s3": { "endpoint": "https://s3.example.com", "region": "us-east-1", "bucket": "blogfreely-backup", "prefix": "drill", "server_side_encryption": "AES256", "virtual_host": false }
+}
+```
+
+S3 凭据放在 `/etc/blogfreely/env`（不要在 JSON 里写密钥）：
+
+```bash
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+# AWS_SESSION_TOKEN=...
+```
+
+凭据至少需要桶内前缀的 `ListBucket`、`GetObject`、`PutObject`、`DeleteObject`；多节点必须使用 NTP 同步时钟，否则 SigV4 会因时间偏差失败。备节点不需要公网入口，只需能访问 S3。
+
+安装备节点：
+
+```bash
+sudo useradd --system --home-dir /var/lib/blogfreely --shell /usr/sbin/nologin blogfreely
+sudo install -d -o blogfreely -g blogfreely /var/lib/blogfreely
+sudo install -d -m 0750 /etc/blogfreely
+sudo install -m 0755 blogfreely /usr/local/bin/blogfreely
+sudo install -m 0600 blogfreely.json /etc/blogfreely/blogfreely.json
+sudo install -m 0600 /dev/null /etc/blogfreely/env
+sudo chown blogfreely:blogfreely /etc/blogfreely/blogfreely.json /etc/blogfreely/env
+sudo install -m 0644 deploy/blogfreely-standby.service /etc/systemd/system/blogfreely-standby.service
+# 故障切换后要用 serve，因此主节点 unit 也一并安装
+sudo install -m 0644 deploy/blogfreely.service /etc/systemd/system/blogfreely.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now blogfreely-standby
+```
+
+日常检查：
+
+```bash
+journalctl -u blogfreely-standby -f
+sudo -u blogfreely bash -c 'set -a; . /etc/blogfreely/env; set +a; blogfreely status -config /etc/blogfreely/blogfreely.json'
+```
+
+切换与回切：
+
+```bash
+# 1. 确认旧主节点已停止，避免两个 primary
+sudo systemctl stop blogfreely
+# 2. 在备节点停止 standby（释放数据库锁），提升并启动
+sudo systemctl stop blogfreely-standby
+sudo -u blogfreely bash -c 'set -a; . /etc/blogfreely/env; set +a; blogfreely promote -config /etc/blogfreely/blogfreely.json'
+sudo systemctl start blogfreely
+```
+
+`promote` 会把配置中的 `backup.role` 改为 `primary`。切换后只保留一个可写节点，把 DNS/反向代理指向新主节点。
+
+原主节点恢复后，如果确认它的本地写入已被新主节点覆盖可以丢弃，先停止服务并备份旧数据目录，把配置中的 `backup.role` 改为 `standby`，再执行 `restore -force` 或直接启动 `blogfreely-standby` 拉取最新快照：
+
+```bash
+sudo systemctl stop blogfreely
+sudo mv /var/lib/blogfreely/data /var/lib/blogfreely/data.pre-failover
+# 将 /etc/blogfreely/blogfreely.json 的 "role": "primary" 改为 "standby"
+sudo systemctl start blogfreely-standby
+```
+
+如果原主节点上有尚未复制到桶里的写入，先导出或人工合并，不要直接覆盖。
 
 ### Docker
 
