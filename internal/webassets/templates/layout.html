@@ -8,8 +8,12 @@
 <link rel="canonical" href="{{.Canonical}}">
 <meta property="og:site_name" content="{{.SiteName}}">
 <meta property="og:title" content="{{.Title}}">
-<meta property="og:type" content="website">
-{{if .Description}}<meta property="og:description" content="{{.Description}}">{{end}}
+<meta property="og:type" content="{{if .OGType}}{{.OGType}}{{else}}website{{end}}">
+<meta property="og:url" content="{{.Canonical}}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="{{.Title}}">
+{{if .Description}}<meta property="og:description" content="{{.Description}}"><meta name="twitter:description" content="{{.Description}}">{{end}}
+{{if .StructuredData}}<script type="application/ld+json" nonce="{{.Nonce}}">{{.StructuredData}}</script>{{end}}
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="{{.ThemeCSS}}">
 {{if .CustomCSS}}<style>{{.CustomCSS}}</style>{{end}}
@@ -95,6 +99,7 @@
   <a href="/admin/subscribers" class="{{if hasPrefix .Path "/admin/subscribers"}}active{{end}}">{{t "admin.subscribers"}}</a>
   <a href="/admin/newsletters" class="{{if hasPrefix .Path "/admin/newsletters"}}active{{end}}">{{t "admin.newsletters"}}</a>
   <a href="/admin/users" class="{{if hasPrefix .Path "/admin/users"}}active{{end}}">{{t "admin.users"}}</a>
+  <a href="/admin/backup" class="{{if hasPrefix .Path "/admin/backup"}}active{{end}}">{{t "admin.backup"}}</a>
   <a href="/admin/settings" class="{{if hasPrefix .Path "/admin/settings"}}active{{end}}">{{t "admin.settings"}}</a>
 </aside>
 <main id="main" class="admin-main">

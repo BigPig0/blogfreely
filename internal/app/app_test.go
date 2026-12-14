@@ -576,3 +576,73 @@ func TestCSVSafe(t *testing.T) {
 		t.Errorf("csvSafe changed a safe value: %q", got)
 	}
 }
+
+func TestAdminBackupStatusPage(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	site.login(t)
+	resp, body := site.get(t, "/admin/backup")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", resp.StatusCode, body)
+	}
+	for _, want := range []string{"primary", "备份与灾备"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("backup page does not contain %q", want)
+		}
+	}
+}
+
+func TestMemberCannotOpenBackupStatus(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	site.createMember(t, "member", "member-password")
+	site.loginAs(t, "member", "member-password")
+	resp, _ := site.get(t, "/admin/backup")
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status = %d, want a redirect", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/me/posts" {
+		t.Fatalf("location = %q", loc)
+	}
+}
+
+func TestPostPageHasSocialMetadata(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "hello", Title: "Hello \"world\"",
+		Summary: "A short summary", ContentHTML: "<p>body</p>", ContentText: "body",
+		Status: "published", PublishedAt: "2026-02-03T04:05:06Z",
+	}
+	if _, err := site.store.CreatePost(post); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := site.get(t, "/"+blog.Alias+"/hello")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", resp.StatusCode, body)
+	}
+	for _, want := range []string{
+		`<meta property="og:type" content="article">`,
+		`<meta property="og:url" content="http://example.test/`,
+		`<meta name="twitter:card" content="summary">`,
+		`<script type="application/ld+json" nonce="`,
+		`"@type":"BlogPosting"`,
+		`"headline":"Hello \"world\""`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("post page does not contain %q", want)
+		}
+	}
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self' 'nonce-") {
+		t.Fatalf("CSP does not allow the JSON-LD nonce: %q", csp)
+	}
+	if strings.Contains(body, "<script>") {
+		t.Error("an inline script without a nonce would be blocked by the CSP")
+	}
+}

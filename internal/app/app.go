@@ -178,6 +178,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/newsletters/{id}", a.adminNewsletterUpdate)
 	mux.HandleFunc("POST /admin/newsletters/{id}/send", a.adminNewsletterSend)
 	mux.HandleFunc("POST /admin/newsletters/{id}/delete", a.adminNewsletterDelete)
+	mux.HandleFunc("GET /admin/backup", a.adminBackup)
 	mux.HandleFunc("GET /admin/settings", a.adminSettings)
 	mux.HandleFunc("POST /admin/settings", a.adminSettingsSave)
 

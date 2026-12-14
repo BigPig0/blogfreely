@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -36,6 +37,9 @@ type Page struct {
 	CSRF            string
 	ThemeCSS        string
 	CustomCSS       template.CSS
+	Nonce           string
+	OGType          string
+	StructuredData  template.JS
 	Flash           string
 	FlashKind       string
 	Year            int
@@ -57,6 +61,7 @@ type Page struct {
 	Newsletters   []*model.Newsletter
 	Media         []*model.Media
 	Users         []*model.User
+	Backup        *BackupView
 	Settings      map[string]string
 	Form          map[string]string
 	Errors        []string
@@ -169,6 +174,12 @@ func (a *App) parseTemplates() error {
 				}
 				return m
 			},
+			"formatTime": func(t time.Time) string {
+				if t.IsZero() {
+					return "—"
+				}
+				return t.UTC().Format("2006-01-02 15:04:05 UTC")
+			},
 			"urlquery":  url.QueryEscape,
 			"hasPrefix": strings.HasPrefix,
 			"join":      strings.Join,
@@ -264,6 +275,13 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	}
 	if p.Canonical == "" {
 		p.Canonical = a.cfg.BaseURL + r.URL.EscapedPath()
+	}
+	p.Nonce = nonceFrom(r)
+	if p.OGType == "" && p.Post != nil {
+		p.OGType = "article"
+	}
+	if p.Post != nil && p.Blog != nil {
+		p.StructuredData = a.postStructuredData(p.Blog, p.Post)
 	}
 	theme := a.defaultTheme()
 	if p.Theme != "" && validThemeName(p.Theme) {
@@ -412,4 +430,32 @@ func staticHandler() http.Handler {
 
 func isAlnum(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// postStructuredData builds schema.org BlogPosting JSON-LD for a published
+// post. encoding/json escapes HTML characters, so it is safe to place in a
+// script element guarded by a per-request CSP nonce.
+func (a *App) postStructuredData(b *model.Blog, p *model.Post) template.JS {
+	pageURL := a.abs("/" + b.Alias + "/" + p.Slug)
+	author := p.AuthorName
+	if author == "" {
+		author = b.Title
+	}
+	obj := map[string]any{
+		"@context":         "https://schema.org",
+		"@type":            "BlogPosting",
+		"headline":         p.Title,
+		"description":      p.Summary,
+		"datePublished":    p.PublishedAt,
+		"dateModified":     p.UpdatedAt,
+		"mainEntityOfPage": pageURL,
+		"url":              pageURL,
+		"author":           map[string]any{"@type": "Person", "name": author},
+		"publisher":        map[string]any{"@type": "Organization", "name": a.siteName()},
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		return ""
+	}
+	return template.JS(data)
 }

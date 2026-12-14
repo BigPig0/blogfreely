@@ -1,0 +1,32 @@
+{{define "admin_backup"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head"><h1>{{t "admin.backup"}}</h1></div>
+{{template "flash" .}}
+<section class="panel">
+  <p class="muted">{{t "admin.backup_hint"}}</p>
+  <table class="table">
+    <tbody>
+      <tr><th>{{t "admin.role"}}</th><td><code>{{.Backup.Role}}</code></td></tr>
+      <tr><th>{{t "admin.enabled"}}</th><td>{{if .Backup.Enabled}}{{t "common.yes"}}{{else}}{{t "common.no"}}{{end}}</td></tr>
+      <tr><th>{{t "admin.database"}}</th><td><code>{{.Backup.DBPath}}</code> ({{formatBytes .Backup.DBSize}})</td></tr>
+      <tr><th>{{t "admin.endpoint"}}</th><td>{{if .Backup.Endpoint}}{{.Backup.Endpoint}}{{else}}—{{end}}</td></tr>
+      <tr><th>{{t "admin.bucket"}}</th><td>{{if .Backup.Bucket}}{{.Backup.Bucket}}{{else}}—{{end}}</td></tr>
+      <tr><th>{{t "admin.prefix"}}</th><td>{{.Backup.Prefix}}</td></tr>
+      <tr><th>{{t "admin.interval"}}</th><td>{{.Backup.Interval}}</td></tr>
+      <tr><th>{{t "admin.poll"}}</th><td>{{.Backup.Poll}}</td></tr>
+      <tr><th>{{t "admin.retention"}}</th><td>{{.Backup.Retention}}</td></tr>
+    </tbody>
+  </table>
+</section>
+<section class="panel">
+  <table class="table">
+    <tbody>
+      <tr><th>{{t "admin.last_upload"}}</th><td>{{formatTime .Backup.LastUploadAt}}{{if .Backup.LastUploadKey}} — <code>{{.Backup.LastUploadKey}}</code>{{end}}</td></tr>
+      <tr><th>{{t "admin.last_restore"}}</th><td>{{formatTime .Backup.AppliedAt}}{{if .Backup.AppliedKey}} — <code>{{.Backup.AppliedKey}}</code>{{end}}</td></tr>
+      <tr><th>{{t "admin.last_error"}}</th><td>{{if .Backup.LastError}}<span class="bad">{{.Backup.LastError}}</span> ({{formatTime .Backup.LastErrorAt}}){{else}}—{{end}}</td></tr>
+    </tbody>
+  </table>
+  <p class="muted small">{{t "admin.backup_role_hint"}}</p>
+</section>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

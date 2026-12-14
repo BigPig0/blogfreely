@@ -22,6 +22,7 @@ const (
 	ctxSession
 	ctxLang
 	ctxCSRF
+	ctxNonce
 )
 
 func currentUser(r *http.Request) *model.User {
@@ -46,6 +47,11 @@ func csrfFrom(r *http.Request) string {
 	return s
 }
 
+func nonceFrom(r *http.Request) string {
+	s, _ := r.Context().Value(ctxNonce).(string)
+	return s
+}
+
 func (a *App) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -65,13 +71,22 @@ func (a *App) securityHeaders(next http.Handler) http.Handler {
 			// tighter limits (for example uploads).
 			r.Body = http.MaxBytesReader(w, r.Body, 34<<20)
 		}
+		nonce, err := security.RandomToken(16)
+		if err != nil {
+			nonce = ""
+		}
+		scriptSrc := "script-src 'self'"
+		if nonce != "" {
+			scriptSrc += " 'nonce-" + nonce + "'"
+			r = r.WithContext(context.WithValue(r.Context(), ctxNonce, nonce))
+		}
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"default-src 'self'; "+scriptSrc+"; style-src 'self' 'unsafe-inline'; "+
 				"img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; "+
 				"media-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; "+
 				"frame-ancestors 'self'")
