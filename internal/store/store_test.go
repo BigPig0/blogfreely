@@ -378,3 +378,83 @@ func TestFollowMediaAndSubscribers(t *testing.T) {
 		t.Fatalf("Unsubscribe = %q, %v", email, err)
 	}
 }
+
+func TestScheduledPostPublishing(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "scheduler")
+	b := testBlog(t, st, u.ID, "scheduled")
+	p := &model.Post{
+		BlogID: b.ID, AuthorID: u.ID, Slug: "later", Title: "Later",
+		ContentHTML: "<p>later</p>", ContentText: "later", Status: "draft",
+		ScheduledAt: "2026-01-01T00:00:00Z",
+	}
+	id, err := st.CreatePost(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := st.DueScheduledPosts("2025-12-31T23:59:59Z", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 0 {
+		t.Fatalf("post published before its time: %v", due)
+	}
+	due, err = st.DueScheduledPosts("2026-01-01T00:00:01Z", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].ID != id {
+		t.Fatalf("due = %v", due)
+	}
+	ok, err := st.PublishScheduledPost(id, "2026-01-01T00:00:01Z")
+	if err != nil || !ok {
+		t.Fatalf("publish = %v, %v", ok, err)
+	}
+	// The same call must not publish it twice.
+	ok, err = st.PublishScheduledPost(id, "2026-01-01T00:00:02Z")
+	if err != nil || ok {
+		t.Fatalf("second publish = %v, %v", ok, err)
+	}
+	got, err := st.PostByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "published" || got.PublishedAt == "" || got.ScheduledAt != "" {
+		t.Fatalf("post after publish = %+v", got)
+	}
+}
+
+func TestPostRevisions(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "reviser")
+	b := testBlog(t, st, u.ID, "rev")
+	p := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "p", Title: "First", Status: "draft"}
+	if _, err := st.CreatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	rev := &model.PostRevision{PostID: p.ID, AuthorID: u.ID, Title: "First", ContentMD: "one"}
+	if err := st.SaveRevision(rev); err != nil {
+		t.Fatal(err)
+	}
+	// An unchanged save is skipped.
+	if err := st.SaveRevision(&model.PostRevision{PostID: p.ID, Title: "First", ContentMD: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListRevisions(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ContentMD != "one" {
+		t.Fatalf("revisions = %+v", list)
+	}
+	got, err := st.PostRevisionByID(p.ID, list[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "First" || got.CreatedAt == "" {
+		t.Fatalf("revision = %+v", got)
+	}
+	if _, err := st.PostRevisionByID(p.ID+1, list[0].ID); err == nil {
+		t.Fatal("a revision was readable through the wrong post")
+	}
+}

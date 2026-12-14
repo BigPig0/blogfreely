@@ -20,10 +20,12 @@
           <a href="{{$base}}/posts/{{.ID}}/edit">{{.Title}}</a>
           <div class="small muted">/{{.BlogAlias}}/{{.Slug}}</div>
         </td>
-        <td><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span>{{if .Pinned}} <span class="pill">pin</span>{{end}}</td>
+        <td><span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span>{{if .Pinned}} <span class="pill">pin</span>{{end}}
+          {{if .ScheduledAt}}<div class="small muted">{{t "admin.scheduled"}} · <time datetime="{{.ScheduledAt}}">{{datetime .ScheduledAt}}</time> UTC</div>{{end}}</td>
         <td>{{date .UpdatedAt}}</td>
         <td class="row-actions">
           <a class="btn btn-sm" href="{{$base}}/posts/{{.ID}}/edit">{{t "common.edit"}}</a>
+          <a class="btn btn-sm btn-ghost" href="{{$base}}/posts/{{.ID}}/revisions">{{t "admin.revisions"}}</a>
           {{if eq .Status "published"}}<a class="btn btn-sm btn-ghost" href="/{{.BlogAlias}}/{{.Slug}}" target="_blank" rel="noopener">↗</a>{{end}}
           <form method="post" action="{{$base}}/posts/{{.ID}}/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">

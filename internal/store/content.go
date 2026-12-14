@@ -114,7 +114,7 @@ func (s *Store) DeleteBlog(id int64) error {
 // ---------- posts ----------
 
 const postCols = `p.id,p.blog_id,p.author_id,p.slug,p.title,p.summary,p.content_md,p.content_html,
-	p.content_text,p.status,p.pinned,p.published_at,p.created_at,p.updated_at,p.ap_id,p.ap_delivered_at,
+	p.content_text,p.status,p.pinned,p.published_at,p.scheduled_at,p.created_at,p.updated_at,p.ap_id,p.ap_delivered_at,
 	b.alias,b.title,COALESCE(NULLIF(u.display_name,''),u.username),
 	(SELECT COUNT(*) FROM comments c WHERE c.post_id=p.id AND c.status='approved')`
 
@@ -125,7 +125,7 @@ func scanPost(sc scanner) (*model.Post, error) {
 	var pinned int
 	err := sc.Scan(&p.ID, &p.BlogID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
 		&p.ContentMD, &p.ContentHTML, &p.ContentText, &p.Status, &pinned,
-		&p.PublishedAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
+		&p.PublishedAt, &p.ScheduledAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
 		&p.BlogAlias, &p.BlogTitle, &p.AuthorName, &p.Comments)
 	if err != nil {
 		return nil, err
@@ -144,10 +144,11 @@ func (s *Store) CreatePost(p *model.Post) (int64, error) {
 		p.PublishedAt = now
 	}
 	res, err := s.DB.Exec(`INSERT INTO posts(blog_id,author_id,slug,title,summary,content_md,
-		content_html,content_text,status,pinned,published_at,created_at,updated_at,ap_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		content_html,content_text,status,pinned,published_at,scheduled_at,created_at,updated_at,ap_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.BlogID, p.AuthorID, p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML,
-		p.ContentText, p.Status, boolInt(p.Pinned), p.PublishedAt, p.CreatedAt, p.UpdatedAt, p.APID)
+		p.ContentText, p.Status, boolInt(p.Pinned), p.PublishedAt, p.ScheduledAt,
+		p.CreatedAt, p.UpdatedAt, p.APID)
 	if err != nil {
 		return 0, err
 	}
@@ -161,10 +162,47 @@ func (s *Store) UpdatePost(p *model.Post) error {
 		p.PublishedAt = nowRFC()
 	}
 	_, err := s.DB.Exec(`UPDATE posts SET slug=?,title=?,summary=?,content_md=?,content_html=?,
-		content_text=?,status=?,pinned=?,published_at=?,updated_at=? WHERE id=?`,
+		content_text=?,status=?,pinned=?,published_at=?,scheduled_at=?,updated_at=? WHERE id=?`,
 		p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML, p.ContentText,
-		p.Status, boolInt(p.Pinned), p.PublishedAt, nowRFC(), p.ID)
+		p.Status, boolInt(p.Pinned), p.PublishedAt, p.ScheduledAt, nowRFC(), p.ID)
 	return err
+}
+
+// DueScheduledPosts returns drafts whose scheduled publication time has
+// passed. The scheduler publishes them one by one.
+func (s *Store) DueScheduledPosts(now string, limit int) ([]*model.Post, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.DB.Query(`SELECT `+postCols+postFrom+`
+		WHERE p.status='draft' AND p.scheduled_at<>'' AND p.scheduled_at<=?
+		ORDER BY p.scheduled_at LIMIT ?`, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// PublishScheduledPost marks a scheduled draft as published. It deliberately
+// repeats the due-time condition so two workers cannot publish one post twice.
+func (s *Store) PublishScheduledPost(id int64, now string) (bool, error) {
+	res, err := s.DB.Exec(`UPDATE posts SET status='published', published_at=?, scheduled_at='', updated_at=?
+		WHERE id=? AND status='draft' AND scheduled_at<>'' AND scheduled_at<=?`,
+		now, now, id, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 func (s *Store) PostBySlug(blogAlias, slug string) (*model.Post, error) {
@@ -666,7 +704,7 @@ func (s *Store) searchPosts(q string, blogID int64, limit int) ([]SearchResult, 
 				var snip string
 				err := rows.Scan(&p.ID, &p.BlogID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
 					&p.ContentMD, &p.ContentHTML, &p.ContentText, &p.Status, &pinned,
-					&p.PublishedAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
+					&p.PublishedAt, &p.ScheduledAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
 					&p.BlogAlias, &p.BlogTitle, &p.AuthorName, &p.Comments, &snip)
 				if err != nil {
 					return nil, err
@@ -804,6 +842,16 @@ func (s *Store) CreateComment(c *model.Comment) (int64, error) {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// DuplicateComment reports whether the same address already submitted the
+// same comment body on a post within the given window.
+func (s *Store) DuplicateComment(postID int64, ip, content, since string) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM comments
+		WHERE post_id=? AND ip=? AND content=? AND created_at>=?`,
+		postID, ip, content, since).Scan(&n)
+	return n > 0, err
 }
 
 func (s *Store) CommentByID(id int64) (*model.Comment, error) {

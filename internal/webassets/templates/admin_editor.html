@@ -60,7 +60,17 @@
     <section class="panel">
       <h3>{{t "common.status"}}</h3>
       <p class="muted small">{{t "common.draft"}} / {{t "common.published"}}</p>
+      <label class="full">{{t "admin.schedule"}}
+        <input type="datetime-local" name="scheduled_at" value="{{index .Form "scheduled_at"}}">
+      </label>
+      <p class="muted small">{{t "admin.schedule_hint"}}</p>
     </section>
+    {{if .Post}}
+    <section class="panel">
+      <h3>{{t "admin.revisions"}}</h3>
+      <a class="btn btn-sm btn-ghost" href="{{$base}}/posts/{{.Post.ID}}/revisions">{{t "admin.revisions"}}</a>
+    </section>
+    {{end}}
   </aside>
 </div>
 </form>

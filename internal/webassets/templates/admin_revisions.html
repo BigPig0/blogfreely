@@ -1,0 +1,33 @@
+{{define "admin_revisions"}}{{template "head" .}}{{$base := .Base}}
+{{template "sidebar" .}}
+<div class="admin-head">
+  <h1>{{t "admin.revisions"}}</h1>
+  <a class="btn btn-ghost" href="{{$base}}/posts/{{.Post.ID}}/edit">{{t "common.back"}}</a>
+</div>
+{{template "flash" .}}
+<section class="panel">
+  <p class="muted small">{{t "admin.revisions_hint"}}</p>
+  <p><strong>{{.Post.Title}}</strong> <span class="muted small">/{{.Post.BlogAlias}}/{{.Post.Slug}}</span></p>
+</section>
+{{range .Revisions}}
+<section class="panel">
+  <div class="form-row" style="justify-content:space-between">
+    <div>
+      <strong>{{.Title}}</strong>
+      <div class="small muted">{{datetime .CreatedAt}} UTC · {{t "admin.revision_author"}} #{{.AuthorID}}</div>
+    </div>
+    <form method="post" action="{{$base}}/posts/{{$.Post.ID}}/revisions/{{.ID}}/restore" data-confirm="{{t "admin.restore_confirm"}}">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button class="btn btn-sm" type="submit">{{t "admin.restore"}}</button>
+    </form>
+  </div>
+  {{if .Summary}}<p class="muted small">{{.Summary}}</p>{{end}}
+  <details>
+    <summary class="small">{{t "admin.revision_preview"}}</summary>
+    <pre class="revision-preview">{{.ContentMD}}</pre>
+  </details>
+</section>
+{{end}}
+{{if not .Revisions}}<p class="empty">{{t "admin.no_revisions"}}</p>{{end}}
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

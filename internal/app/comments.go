@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -70,9 +71,22 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	htmlBody := a.md.RenderComment(content)
+	// A double submit from the same address should not create two comments.
+	if user == nil {
+		since := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+		if dup, err := a.store.DuplicateComment(post.ID, ip, htmlBody, since); err == nil && dup {
+			http.Redirect(w, r, back+"?ok=post.comment_posted", http.StatusSeeOther)
+			return
+		}
+	}
 	status := "approved"
 	if a.store.BoolSetting("comments_moderation", true) {
 		status = "pending"
+	}
+	// Guests who paste a link farm are almost always spammers. Hold the
+	// comment for review instead of publishing it.
+	if user == nil && linkCount(content) > 3 {
+		status = "spam"
 	}
 	if user != nil && (user.IsAdmin() || user.ID == post.AuthorID) {
 		status = "approved"
@@ -102,7 +116,7 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 		a.notifyComment(post, c)
 	}
 	okKey := "post.comment_posted"
-	if status == "pending" {
+	if status != "approved" {
 		okKey = "post.comment_pending"
 	}
 	http.Redirect(w, r, fmt.Sprintf("/%s/%s?ok=%s#comment-%d", alias, slug, okKey, id), http.StatusSeeOther)
@@ -280,4 +294,12 @@ func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
 		a.notifyComment(post, c)
 	}
 	areaRedirect(w, r, "/comments?ok=admin.saved")
+}
+
+var linkPattern = regexp.MustCompile(`(?i)https?://|\bwww\.`)
+
+// linkCount counts links in raw comment text. Markdown links without a
+// scheme are rare enough that scheme links are a good spam signal.
+func linkCount(s string) int {
+	return len(linkPattern.FindAllString(s, -1))
 }

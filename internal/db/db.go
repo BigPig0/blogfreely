@@ -151,7 +151,20 @@ func recoverInterruptedRestore(path string) error {
 // NOT EXISTS does not alter existing databases, so new user policy columns
 // are added explicitly when missing.
 func migrate(database *sql.DB) error {
-	rows, err := database.Query(`PRAGMA table_info(users)`)
+	if err := addColumnIfMissing(database, "users", "can_create_blogs", `INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := addColumnIfMissing(database, "users", "max_blogs", `INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return err
+	}
+	return addColumnIfMissing(database, "posts", "scheduled_at", `TEXT NOT NULL DEFAULT ''`)
+}
+
+// addColumnIfMissing applies an additive migration. CREATE TABLE IF NOT
+// EXISTS never changes existing tables, so columns added after the first
+// release are created here.
+func addColumnIfMissing(database *sql.DB, table, column, definition string) error {
+	rows, err := database.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
 		return err
 	}
@@ -173,17 +186,11 @@ func migrate(database *sql.DB) error {
 		return err
 	}
 	rows.Close()
-	if !cols["can_create_blogs"] {
-		if _, err := database.Exec(`ALTER TABLE users ADD COLUMN can_create_blogs INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return err
-		}
+	if cols[column] {
+		return nil
 	}
-	if !cols["max_blogs"] {
-		if _, err := database.Exec(`ALTER TABLE users ADD COLUMN max_blogs INTEGER NOT NULL DEFAULT 1`); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err = database.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + definition)
+	return err
 }
 
 // Verify opens path read-only and checks SQLite integrity, foreign keys and

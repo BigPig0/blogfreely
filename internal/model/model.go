@@ -69,6 +69,7 @@ type Post struct {
 	Status        string // draft | published
 	Pinned        bool
 	PublishedAt   string
+	ScheduledAt   string
 	CreatedAt     string
 	UpdatedAt     string
 	APID          string
@@ -83,6 +84,20 @@ type Post struct {
 }
 
 func (p *Post) IsPublished() bool { return p != nil && p.Status == "published" }
+
+// PostRevision stores the previous content of a post so an accidental edit can
+// be inspected and restored.
+type PostRevision struct {
+	ID          int64
+	PostID      int64
+	AuthorID    int64
+	Title       string
+	Summary     string
+	ContentMD   string
+	ContentHTML string
+	ContentText string
+	CreatedAt   string
+}
 
 // Comment is a threaded comment.
 type Comment struct {

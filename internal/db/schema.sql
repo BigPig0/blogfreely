@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS posts (
     status          TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
     pinned          INTEGER NOT NULL DEFAULT 0,
     published_at    TEXT NOT NULL DEFAULT '',
+    scheduled_at    TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     ap_id           TEXT NOT NULL DEFAULT '',
@@ -77,6 +78,19 @@ CREATE TABLE IF NOT EXISTS post_tags (
     PRIMARY KEY (post_id, tag_id)
 );
 CREATE INDEX IF NOT EXISTS post_tags_tag ON post_tags(tag_id);
+
+CREATE TABLE IF NOT EXISTS post_revisions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id      INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    author_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    title        TEXT NOT NULL DEFAULT '',
+    summary      TEXT NOT NULL DEFAULT '',
+    content_md   TEXT NOT NULL DEFAULT '',
+    content_html TEXT NOT NULL DEFAULT '',
+    content_text TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS post_revisions_post ON post_revisions(post_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS comments (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

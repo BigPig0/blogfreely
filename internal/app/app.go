@@ -84,6 +84,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) (*App, error) 
 	}
 	go a.deliveryLoop()
 	go a.cleanupLoop()
+	go a.scheduleLoop()
 	return a, nil
 }
 
@@ -155,6 +156,8 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin", a.adminDashboard)
 	mux.HandleFunc("GET /admin/posts", a.adminPosts)
 	mux.HandleFunc("GET /admin/posts/{id}/edit", a.adminPostEdit)
+	mux.HandleFunc("GET /admin/posts/{id}/revisions", a.adminPostRevisions)
+	mux.HandleFunc("POST /admin/posts/{id}/revisions/{revision}/restore", a.adminPostRevisionRestore)
 	mux.HandleFunc("POST /admin/posts/{id}", a.adminPostUpdate)
 	mux.HandleFunc("POST /admin/posts/{id}/delete", a.adminPostDelete)
 	mux.HandleFunc("GET /admin/comments", a.adminComments)
@@ -189,6 +192,8 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /me/posts/new", a.adminPostNew)
 	mux.HandleFunc("POST /me/posts", a.adminPostCreate)
 	mux.HandleFunc("GET /me/posts/{id}/edit", a.adminPostEdit)
+	mux.HandleFunc("GET /me/posts/{id}/revisions", a.adminPostRevisions)
+	mux.HandleFunc("POST /me/posts/{id}/revisions/{revision}/restore", a.adminPostRevisionRestore)
 	mux.HandleFunc("POST /me/posts/{id}", a.adminPostUpdate)
 	mux.HandleFunc("POST /me/posts/{id}/delete", a.adminPostDelete)
 	mux.HandleFunc("GET /me/comments", a.adminComments)
@@ -354,6 +359,52 @@ func (a *App) verifyCSRF(signed string) (string, bool) {
 }
 
 // ---------- background workers ----------
+
+// scheduleLoop publishes drafts whose scheduled time has arrived. The
+// database update is conditional, so a second worker cannot publish the same
+// post twice.
+func (a *App) scheduleLoop() {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	a.publishDuePosts()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-t.C:
+			a.publishDuePosts()
+		}
+	}
+}
+
+func (a *App) publishDuePosts() {
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339)
+	posts, err := a.store.DueScheduledPosts(stamp, 50)
+	if err != nil {
+		a.log.Error("list scheduled posts", "err", err)
+		return
+	}
+	for _, p := range posts {
+		ok, err := a.store.PublishScheduledPost(p.ID, stamp)
+		if err != nil {
+			a.log.Error("publish scheduled post", "post", p.ID, "err", err)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		p.Status = "published"
+		p.PublishedAt = stamp
+		p.ScheduledAt = ""
+		blog, err := a.store.BlogByID(p.BlogID)
+		if err != nil {
+			a.log.Warn("load blog for scheduled post", "post", p.ID, "err", err)
+			continue
+		}
+		a.onPostPublished(p, blog, true)
+	}
+}
 
 func (a *App) cleanupLoop() {
 	t := time.NewTicker(6 * time.Hour)

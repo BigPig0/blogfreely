@@ -206,6 +206,44 @@ func postForm(r *http.Request) (title, slug, summary, content, status, tags stri
 	return
 }
 
+// scheduleAt reads the datetime-local field as UTC. An empty value means the
+// post is saved in the selected status right away.
+func scheduleAt(r *http.Request) (string, bool) {
+	raw := strings.TrimSpace(r.FormValue("scheduled_at"))
+	if raw == "" {
+		return "", true
+	}
+	t, err := time.ParseInLocation("2006-01-02T15:04", raw, time.UTC)
+	if err != nil {
+		return "", false
+	}
+	if !t.After(time.Now().UTC()) {
+		return "", false
+	}
+	return t.UTC().Format(time.RFC3339), true
+}
+
+// scheduleInput formats a stored RFC3339 time for a datetime-local input.
+func scheduleInput(ts string) string {
+	if ts == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02T15:04")
+}
+
+// applyFormSchedule keeps a post as a draft until its scheduled time.
+func applyFormSchedule(p *model.Post, scheduled string) {
+	p.ScheduledAt = scheduled
+	if scheduled != "" {
+		p.Status = "draft"
+		p.PublishedAt = ""
+	}
+}
+
 func (a *App) uniqueSlug(blogID int64, base string, excludeID int64) string {
 	base = strings.Trim(base, "-")
 	if base == "" {
@@ -237,11 +275,19 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	lang := currentLang(r)
 	form := map[string]string{"title": title, "slug": slug, "summary": summary, "content_md": content,
-		"status": status, "tags": tags, "blog_id": strconv.FormatInt(blogID, 10)}
+		"status": status, "tags": tags, "blog_id": strconv.FormatInt(blogID, 10),
+		"scheduled_at": strings.TrimSpace(r.FormValue("scheduled_at"))}
 	if title == "" {
 		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
 			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form,
 			Errors: []string{a.i18n.T(lang, "error.required")}})
+		return
+	}
+	scheduled, ok := scheduleAt(r)
+	if !ok {
+		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
+			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form,
+			Errors: []string{a.i18n.T(lang, "error.schedule_time")}})
 		return
 	}
 	if slug == "" {
@@ -253,6 +299,7 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 		BlogID: blog.ID, AuthorID: u.ID, Slug: slug, Title: title, Summary: summary,
 		ContentMD: content, ContentHTML: html, ContentText: text, Status: status, Pinned: pinned,
 	}
+	applyFormSchedule(p, scheduled)
 	if p.Status == "published" {
 		p.PublishedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -301,7 +348,7 @@ func (a *App) adminPostEdit(w http.ResponseWriter, r *http.Request) {
 		Form: map[string]string{
 			"title": p.Title, "slug": p.Slug, "summary": p.Summary, "content_md": p.ContentMD,
 			"status": p.Status, "tags": strings.Join(tags, ", "), "blog_id": strconv.FormatInt(p.BlogID, 10),
-			"pinned": boolString(p.Pinned),
+			"pinned": boolString(p.Pinned), "scheduled_at": scheduleInput(p.ScheduledAt),
 		},
 	})
 }
@@ -332,10 +379,19 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.edit_post"), User: u,
 			Post: p, Blog: blog, Blogs: a.blogsForArea(u, adminArea),
-			Form:   map[string]string{"title": title, "content_md": content},
+			Form:   map[string]string{"title": title, "content_md": content, "scheduled_at": strings.TrimSpace(r.FormValue("scheduled_at"))},
 			Errors: []string{a.i18n.T(lang, "error.required")}})
 		return
 	}
+	scheduled, ok := scheduleAt(r)
+	if !ok {
+		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.edit_post"), User: u,
+			Post: p, Blog: blog, Blogs: a.blogsForArea(u, adminArea),
+			Form:   map[string]string{"title": title, "content_md": content, "scheduled_at": strings.TrimSpace(r.FormValue("scheduled_at"))},
+			Errors: []string{a.i18n.T(lang, "error.schedule_time")}})
+		return
+	}
+	previous := *p
 	if slug == "" {
 		slug = slugify(title)
 	}
@@ -349,13 +405,23 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	p.ContentHTML, p.ContentText = a.md.Render(content)
 	p.Status = status
 	p.Pinned = pinned
-	if status == "published" && p.PublishedAt == "" {
+	applyFormSchedule(p, scheduled)
+	if p.Status == "published" && p.PublishedAt == "" {
 		p.PublishedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	if err := a.store.UpdatePost(p); err != nil {
 		a.log.Error("update post", "err", err)
 		a.renderError(w, r, 500, "error.server")
 		return
+	}
+	if previous.Title != p.Title || previous.Summary != p.Summary || previous.ContentMD != p.ContentMD {
+		if err := a.store.SaveRevision(&model.PostRevision{
+			PostID: p.ID, AuthorID: u.ID, Title: previous.Title, Summary: previous.Summary,
+			ContentMD: previous.ContentMD, ContentHTML: previous.ContentHTML,
+			ContentText: previous.ContentText,
+		}); err != nil {
+			a.log.Warn("save post revision", "post", p.ID, "err", err)
+		}
 	}
 	_ = a.store.SetPostTags(p.ID, splitTags(tags))
 	p.BlogAlias = blog.Alias

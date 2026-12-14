@@ -14,8 +14,9 @@
 ## 功能
 
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
-* 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音）、标签、置顶等
-* 评论：按博客独立开关，支持审核、回复与删除
+* 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音）、标签、置顶、定时发布（UTC）与修订历史（每篇保留 20 版，可一键恢复）
+* 评论：按博客独立开关，支持审核、回复与删除；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
+* 分享：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org BlogPosting JSON-LD（CSP nonce 放行）
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
@@ -27,12 +28,12 @@
 
 | 模块 | 说明 |
 |---|---|
-| `cmd/blogfreely` | 入口：`serve` / `init` / `backup` / `restore` / `standby` / `promote` / `version` 子命令 |
+| `cmd/blogfreely` | 入口：`serve` / `init` / `backup` / `restore` / `standby` / `promote` / `status` / `version` 子命令 |
 | `internal/app` | HTTP 路由与业务逻辑：公开页、认证、后台、评论、API、联邦、Feed、Newsletter |
 | `internal/config` | JSON 配置 + `BF_*` 环境变量，默认值与校验 |
 | `internal/db` | SQLite 打开与 schema（`schema.sql`，含版本表 `schema_meta`） |
 | `internal/replica` | S3 快照复制（标准库 SigV4）、媒体同步、备节点拉取与恢复 |
-| `internal/store` | 数据访问层（`store/content.go`、`extras.go`） |
+| `internal/store` | 数据访问层（`store/content.go`、`extras.go`、`revisions.go`） |
 | `internal/model` | 数据模型（User/Blog/Post/Comment/Media 等） |
 | `internal/markdown` | goldmark 渲染与拼音 slug |
 | `internal/security` | 密码哈希（argon2id/bcrypt）、随机 Token 与哈希 |

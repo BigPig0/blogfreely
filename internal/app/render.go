@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +41,7 @@ type Page struct {
 	CustomCSS       template.CSS
 	Nonce           string
 	OGType          string
+	OGImage         string
 	StructuredData  template.JS
 	Flash           string
 	FlashKind       string
@@ -61,6 +64,7 @@ type Page struct {
 	Newsletters   []*model.Newsletter
 	Media         []*model.Media
 	Users         []*model.User
+	Revisions     []*model.PostRevision
 	Backup        *BackupView
 	Settings      map[string]string
 	Form          map[string]string
@@ -282,6 +286,9 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	}
 	if p.Post != nil && p.Blog != nil {
 		p.StructuredData = a.postStructuredData(p.Blog, p.Post)
+		if p.OGImage == "" {
+			p.OGImage = firstImageURL(p.Post.ContentHTML, a.cfg.BaseURL)
+		}
 	}
 	theme := a.defaultTheme()
 	if p.Theme != "" && validThemeName(p.Theme) {
@@ -458,4 +465,26 @@ func (a *App) postStructuredData(b *model.Blog, p *model.Post) template.JS {
 		return ""
 	}
 	return template.JS(data)
+}
+
+var imgSrcPattern = regexp.MustCompile(`(?i)<img[^>]+src="([^"]+)"`)
+
+// firstImageURL finds the first embeddable image in rendered post HTML and
+// turns it into an absolute URL for social sharing. Data URLs and relative
+// paths outside this site are ignored.
+func firstImageURL(htmlBody, baseURL string) string {
+	m := imgSrcPattern.FindStringSubmatch(htmlBody)
+	if len(m) < 2 {
+		return ""
+	}
+	src := html.UnescapeString(strings.TrimSpace(m[1]))
+	switch {
+	case src == "", strings.HasPrefix(src, "data:"), strings.HasPrefix(src, "//"):
+		return ""
+	case strings.HasPrefix(src, "/"):
+		return strings.TrimRight(baseURL, "/") + src
+	case strings.HasPrefix(src, "https://"), strings.HasPrefix(src, "http://"):
+		return src
+	}
+	return ""
 }

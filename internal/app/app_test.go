@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"blogfreely/internal/config"
 	"blogfreely/internal/db"
@@ -644,5 +645,215 @@ func TestPostPageHasSocialMetadata(t *testing.T) {
 	}
 	if strings.Contains(body, "<script>") {
 		t.Error("an inline script without a nonce would be blocked by the CSP")
+	}
+}
+
+func TestScheduledPostIsPublishedByWorker(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	site.login(t)
+	csrf := site.csrfFrom(t, "/me/posts/new")
+	resp, body := site.postForm(t, "/me/posts", url.Values{
+		"csrf":         {csrf},
+		"title":        {"Scheduled"},
+		"content_md":   {"later"},
+		"status":       {"published"},
+		"blog_id":      {strconv.FormatInt(blog.ID, 10)},
+		"scheduled_at": {time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04")},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status = %d: %s", resp.StatusCode, body)
+	}
+	posts, err := site.store.ListPosts(blog.ID, "", 0, 0, 10)
+	if err != nil || len(posts) == 0 {
+		t.Fatal(err)
+	}
+	p := posts[0]
+	if p.Status != "draft" || p.ScheduledAt == "" || p.PublishedAt != "" {
+		t.Fatalf("scheduled post = %+v", p)
+	}
+	// Move the due time into the past and run the worker once.
+	p.ScheduledAt = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	if err := site.store.UpdatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	site.app.publishDuePosts()
+	p, err = site.store.PostByID(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Status != "published" || p.ScheduledAt != "" || p.PublishedAt == "" {
+		t.Fatalf("post after worker = %+v", p)
+	}
+}
+
+func TestPostRevisionAndRestore(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "revised", Title: "Original",
+		ContentMD: "first body", ContentHTML: "<p>first body</p>", ContentText: "first body",
+		Status: "draft",
+	}
+	id, err := site.store.CreatePost(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.login(t)
+	csrf := site.csrfFrom(t, "/admin/posts/"+strconv.FormatInt(id, 10)+"/edit")
+	resp, body := site.postForm(t, "/admin/posts/"+strconv.FormatInt(id, 10), url.Values{
+		"csrf":       {csrf},
+		"title":      {"Rewritten"},
+		"content_md": {"second body"},
+		"status":     {"draft"},
+		"blog_id":    {strconv.FormatInt(blog.ID, 10)},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("update status = %d: %s", resp.StatusCode, body)
+	}
+	revisions, err := site.store.ListRevisions(id)
+	if err != nil || len(revisions) != 1 {
+		t.Fatalf("revisions = %v, %v", revisions, err)
+	}
+	if revisions[0].Title != "Original" || revisions[0].ContentMD != "first body" {
+		t.Fatalf("revision = %+v", revisions[0])
+	}
+	resp, body = site.postForm(t, "/admin/posts/"+strconv.FormatInt(id, 10)+"/revisions/"+
+		strconv.FormatInt(revisions[0].ID, 10)+"/restore", url.Values{"csrf": {csrf}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("restore status = %d: %s", resp.StatusCode, body)
+	}
+	got, err := site.store.PostByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Original" || got.ContentMD != "first body" {
+		t.Fatalf("post after restore = %+v", got)
+	}
+	revisions, err = site.store.ListRevisions(id)
+	if err != nil || len(revisions) != 2 {
+		t.Fatalf("revisions after restore = %v, %v", revisions, err)
+	}
+	if revisions[0].ContentMD != "second body" {
+		t.Fatalf("restored-away content was not kept: %+v", revisions[0])
+	}
+}
+
+func TestPostOGImageUsesFirstImage(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "with-image", Title: "Image",
+		ContentHTML: `<p><img src="/media/images/a.png" alt="a"></p>`,
+		ContentText: "image", Status: "published", PublishedAt: "2026-01-01T00:00:00Z",
+	}
+	if _, err := site.store.CreatePost(post); err != nil {
+		t.Fatal(err)
+	}
+	_, body := site.get(t, "/"+blog.Alias+"/with-image")
+	want := `<meta property="og:image" content="http://example.test/media/images/a.png">`
+	if !strings.Contains(body, want) {
+		t.Fatalf("og:image missing: %s", want)
+	}
+	if !strings.Contains(body, `<meta name="twitter:card" content="summary_large_image">`) {
+		t.Fatal("twitter card was not upgraded for an image post")
+	}
+}
+
+func TestGuestLinkFarmIsHeldForReview(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "spammy", Title: "Spammy",
+		ContentHTML: "<p>body</p>", ContentText: "body", Status: "published",
+		PublishedAt: "2026-01-01T00:00:00Z",
+	}
+	id, err := site.store.CreatePost(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/" + blog.Alias + "/spammy"
+	csrf := site.csrfFrom(t, path)
+	content := "buy http://a.example http://b.example http://c.example http://d.example"
+	resp, body := site.postForm(t, "/comment/"+blog.Alias+"/spammy", url.Values{
+		"csrf":         {csrf},
+		"author_name":  {"Spammer"},
+		"author_email": {"spam@example.com"},
+		"content":      {content},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("comment status = %d: %s", resp.StatusCode, body)
+	}
+	var status string
+	if err := site.store.DB.QueryRow(`SELECT status FROM comments WHERE post_id=?`, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "spam" {
+		t.Fatalf("status = %q, want spam", status)
+	}
+}
+
+func TestDuplicateGuestCommentIsIgnored(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: user.ID, Slug: "dupe", Title: "Dupe",
+		ContentHTML: "<p>body</p>", ContentText: "body", Status: "published",
+		PublishedAt: "2026-01-01T00:00:00Z",
+	}
+	id, err := site.store.CreatePost(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
+		t.Fatal(err)
+	}
+	csrf := site.csrfFrom(t, "/"+blog.Alias+"/dupe")
+	values := url.Values{
+		"csrf":         {csrf},
+		"author_name":  {"Guest"},
+		"author_email": {"guest@example.com"},
+		"content":      {"same words"},
+	}
+	for i := 0; i < 2; i++ {
+		resp, body := site.postForm(t, "/comment/"+blog.Alias+"/dupe", values)
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("comment %d status = %d: %s", i, resp.StatusCode, body)
+		}
+	}
+	var n int
+	if err := site.store.DB.QueryRow(`SELECT COUNT(*) FROM comments WHERE post_id=?`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("duplicate comment stored %d times", n)
 	}
 }

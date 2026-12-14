@@ -402,3 +402,16 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 .
 @media (max-width: 900px) {
   .home-hero { grid-template-columns: 1fr; gap: 1.5rem; padding-top: 2rem; }
 }
+
+.revision-preview {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 24rem;
+  overflow: auto;
+  padding: .75rem;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: .85rem;
+}
