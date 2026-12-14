@@ -72,6 +72,14 @@ func TestUploadAndRestore(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(src, ".replica-tmp-*")); len(left) != 0 {
 		t.Fatalf("temporary directories left behind: %v", left)
 	}
+	stateData, err := os.ReadFile(filepath.Join(src, "replica-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stateData), "last_upload_key") ||
+		!strings.Contains(string(stateData), manifest.Latest.Key) {
+		t.Fatalf("upload state = %s", stateData)
+	}
 
 	dst := t.TempDir()
 	dstCfg := replicaConfig(dst, srv.URL)
@@ -88,6 +96,14 @@ func TestUploadAndRestore(t *testing.T) {
 	}
 	if err := db.Verify(dstCfg.DBPath); err != nil {
 		t.Fatal(err)
+	}
+	stateData, err = os.ReadFile(filepath.Join(dst, "replica-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stateData), "applied_key") ||
+		!strings.Contains(string(stateData), manifest.Latest.Key) {
+		t.Fatalf("restore state = %s", stateData)
 	}
 	restoredDB, err := db.Open(dstCfg.DBPath)
 	if err != nil {

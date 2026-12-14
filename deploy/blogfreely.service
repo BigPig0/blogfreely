@@ -1,0 +1,42 @@
+[Unit]
+Description=Blogfreely
+Documentation=https://gitee.com/BigPig0/blogfreely
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=blogfreely
+Group=blogfreely
+WorkingDirectory=/var/lib/blogfreely
+ExecStart=/usr/local/bin/blogfreely serve -config /etc/blogfreely/blogfreely.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Secrets such as AWS_ACCESS_KEY_ID belong in this root-only file, not in the
+# unit. Keep it mode 0600.
+EnvironmentFile=-/etc/blogfreely/env
+
+StateDirectory=blogfreely
+StateDirectoryMode=0750
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/blogfreely
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -167,7 +167,13 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 
 # 确认要覆盖仍是 primary 的节点时才使用（会丢失上次快照之后的写入）
 ./blogfreely promote -config blogfreely.json -force
+
+# 查看角色、本地库、最近一次上传/恢复与错误；-remote 读取桶内 manifest
+./blogfreely status -config blogfreely.json
+./blogfreely status -config blogfreely.json -remote
 ```
+
+`replica-state.json` 记录最近一次成功上传或恢复的键、时间与错误，`status` 会直接显示。建议每季度做一次恢复演练：在隔离目录启动备节点、用 `restore` 拉取快照、访问文章与媒体，再删除演练目录。
 
 `promote` 会下载最新快照并校验，然后把配置中的 `backup.role` 改为 `primary`、`backup.enabled` 改为 `true`；它只更新这两个字段（以及必要的桶名），保留配置文件里的其他内容和未知字段，也不会把环境变量里的密钥写回文件。为避免误操作，`promote` 要求 `backup.role` 为 `standby`，在仍为 `primary` 的节点上会拒绝执行；确认要强制覆盖时使用 `-force`。恢复时会校验 SHA-256、执行 SQLite `integrity_check`、`foreign_key_check`，并确认 schema 版本和关键表齐全。数据目录使用文件锁，同一目录不会被两个进程同时写入。
 
@@ -184,3 +190,41 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 ## 部署
 
 二进制 + 配置文件 + 数据目录三件套即可运行。建议置于可信反向代理之后（`behind_proxy: true`，并确保只有代理能访问监听端口），`base_url` 使用 HTTPS 时会话 Cookie 自动带 `Secure` 标志。存活探测使用 `GET /healthz`。
+
+### systemd
+
+仓库提供 `deploy/blogfreely.service`：
+
+```bash
+sudo install -m 0755 blogfreely /usr/local/bin/blogfreely
+sudo install -d -o blogfreely -g blogfreely /var/lib/blogfreely
+sudo install -d -m 0750 /etc/blogfreely
+sudo install -m 0600 blogfreely.json /etc/blogfreely/blogfreely.json
+sudo install -m 0644 deploy/blogfreely.service /etc/systemd/system/blogfreely.service
+# S3/SMTP 等密钥放在 root-only 的 EnvironmentFile 中
+sudo install -m 0600 /dev/null /etc/blogfreely/env
+sudo systemctl daemon-reload
+sudo systemctl enable --now blogfreely
+```
+
+unit 使用 `StateDirectory=blogfreely`、`ProtectSystem=strict`、`NoNewPrivileges` 等限制；配置中的 `data_dir` 建议设为 `/var/lib/blogfreely/data`。查看备份状态：
+
+```bash
+sudo -u blogfreely blogfreely status -config /etc/blogfreely/blogfreely.json
+sudo -u blogfreely blogfreely status -config /etc/blogfreely/blogfreely.json -remote
+journalctl -u blogfreely -f
+```
+
+### Docker
+
+```bash
+docker build -t blogfreely .
+docker run -d --name blogfreely -p 127.0.0.1:8080:8080 \
+  -v /srv/blogfreely:/data blogfreely
+```
+
+把 `blogfreely.json` 放到挂载目录，`data_dir` 使用 `/data/data`。镜像内以非 root 用户运行，数据卷需要可写。
+
+### 反向代理
+
+`deploy/nginx.conf` 是 Nginx 示例：TLS、`client_max_body_size`、`X-Real-IP`/`X-Forwarded-For`、媒体缓存。启用后把配置中的 `listen` 改为 `127.0.0.1:8080` 并设置 `behind_proxy: true`，同时用防火墙确保外部无法直连该端口。

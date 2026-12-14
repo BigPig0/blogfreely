@@ -51,6 +51,8 @@ func run(args []string) error {
 		return cmdStandby(args[1:])
 	case "promote":
 		return cmdPromote(args[1:])
+	case "status":
+		return cmdStatus(args[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("blogfreely %s\n", version)
 		return nil
@@ -74,6 +76,7 @@ Usage:
   blogfreely restore [-config blogfreely.json] [-snapshot KEY] [-force] [-media=true]
   blogfreely standby [-config blogfreely.json]
   blogfreely promote [-config blogfreely.json] [-force] [-no-restore] [-media=true]
+  blogfreely status  [-config blogfreely.json] [-remote]
   blogfreely version
 
 Configuration is read from the JSON file given by -config (default:
@@ -105,10 +108,13 @@ func logger() *slog.Logger {
 // Backup is deliberately exempt: reading a WAL database for a snapshot is
 // safe while serve is running.
 func lockDataDir(cfg config.Config) (*db.FileLock, error) {
-	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+	// Lock the database itself, not just the data directory: db_path may
+	// point somewhere else, and two processes must never write one database.
+	dir := filepath.Dir(cfg.DBPath)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	return db.LockFile(filepath.Join(cfg.DataDir, "blogfreely.lock"))
+	return db.LockFile(cfg.DBPath + ".lock")
 }
 
 func openApp(cfg config.Config, log *slog.Logger) (*app.App, *store.Store, error) {
@@ -379,6 +385,56 @@ func checkPromoteRole(role string, force bool) error {
 	if role != "standby" && !force {
 		return errors.New("backup.role is not standby: refusing to overwrite a primary node (use -force only if you are sure)")
 	}
+	return nil
+}
+
+func cmdStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	cfgPath := configPath(fs)
+	remote := fs.Bool("remote", false, "also read the latest manifest from S3")
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("config:   %s\n", *cfgPath)
+	fmt.Printf("role:     %s (backup enabled=%v)\n", cfg.Backup.Role, cfg.Backup.Enabled)
+	fmt.Printf("database: %s", cfg.DBPath)
+	if info, err := os.Stat(cfg.DBPath); err != nil {
+		fmt.Printf(" (missing)")
+	} else {
+		fmt.Printf(" (%d bytes, modified %s)", info.Size(), info.ModTime().UTC().Format(time.RFC3339))
+	}
+	fmt.Println()
+	statePath := filepath.Join(cfg.DataDir, "replica-state.json")
+	if data, err := os.ReadFile(statePath); err != nil {
+		fmt.Printf("state:    none (%s)\n", statePath)
+	} else {
+		fmt.Printf("state:    %s\n%s", statePath, data)
+	}
+	if !*remote {
+		return nil
+	}
+	if strings.TrimSpace(cfg.Backup.S3.Bucket) == "" {
+		return errors.New("backup.s3.bucket is empty")
+	}
+	engine, err := replica.NewEngine(cfg, logger())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	m, err := engine.Manifest(ctx)
+	if errors.Is(err, replica.ErrNoBackup) {
+		fmt.Println("remote:   no snapshot uploaded yet")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read remote manifest: %w", err)
+	}
+	fmt.Printf("remote:   %s (%d bytes, created %s, updated %s)\n",
+		m.Latest.Key, m.Latest.Size, m.Latest.CreatedAt.Format(time.RFC3339),
+		m.UpdatedAt.Format(time.RFC3339))
 	return nil
 }
 

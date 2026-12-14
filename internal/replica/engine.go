@@ -52,9 +52,13 @@ type MediaStats struct {
 }
 
 type localState struct {
-	AppliedKey string    `json:"applied_key"`
-	AppliedSHA string    `json:"applied_sha256"`
-	AppliedAt  time.Time `json:"applied_at"`
+	AppliedKey    string    `json:"applied_key"`
+	AppliedSHA    string    `json:"applied_sha256"`
+	AppliedAt     time.Time `json:"applied_at"`
+	LastUploadKey string    `json:"last_upload_key,omitempty"`
+	LastUploadAt  time.Time `json:"last_upload_at,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	LastErrorAt   time.Time `json:"last_error_at,omitempty"`
 }
 
 // Engine uploads or restores snapshots and media.
@@ -141,6 +145,14 @@ func (e *Engine) Upload(ctx context.Context, database *sql.DB) (Manifest, error)
 		return Manifest{}, fmt.Errorf("upload manifest: %w", err)
 	}
 	e.prune(ctx, key)
+	state := e.readState()
+	state.LastUploadKey = key
+	state.LastUploadAt = now
+	state.LastError = ""
+	state.LastErrorAt = time.Time{}
+	if err := e.writeState(state); err != nil {
+		e.log.Warn("could not record upload state", "err", err)
+	}
 	return m, nil
 }
 
@@ -303,11 +315,13 @@ func (e *Engine) DownloadLatest(ctx context.Context, syncMedia, force bool) (Man
 		_ = os.Remove(tmp)
 		return m, false, err
 	}
-	if err := e.writeState(localState{
-		AppliedKey: m.Latest.Key,
-		AppliedSHA: m.Latest.SHA256,
-		AppliedAt:  time.Now().UTC(),
-	}); err != nil {
+	state = e.readState()
+	state.AppliedKey = m.Latest.Key
+	state.AppliedSHA = m.Latest.SHA256
+	state.AppliedAt = time.Now().UTC()
+	state.LastError = ""
+	state.LastErrorAt = time.Time{}
+	if err := e.writeState(state); err != nil {
 		e.log.Warn("could not record replica state", "err", err)
 	}
 	if syncMedia {
@@ -342,11 +356,13 @@ func (e *Engine) RestoreSnapshot(ctx context.Context, key string, syncMedia bool
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := e.writeState(localState{
-		AppliedKey: key,
-		AppliedSHA: sum,
-		AppliedAt:  time.Now().UTC(),
-	}); err != nil {
+	state := e.readState()
+	state.AppliedKey = key
+	state.AppliedSHA = sum
+	state.AppliedAt = time.Now().UTC()
+	state.LastError = ""
+	state.LastErrorAt = time.Time{}
+	if err := e.writeState(state); err != nil {
 		e.log.Warn("could not record replica state", "err", err)
 	}
 	if syncMedia {
@@ -458,6 +474,21 @@ func (e *Engine) readState() localState {
 	return state
 }
 
+// recordError keeps the last failure for status output. Messages are capped
+// and never contain credentials.
+func (e *Engine) recordError(cause error) {
+	message := cause.Error()
+	if len(message) > 500 {
+		message = message[:500]
+	}
+	state := e.readState()
+	state.LastError = message
+	state.LastErrorAt = time.Now().UTC()
+	if err := e.writeState(state); err != nil {
+		e.log.Warn("could not record replica error", "err", err)
+	}
+}
+
 func (e *Engine) writeState(state localState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
@@ -493,6 +524,7 @@ func (e *Engine) RunBackup(ctx context.Context, database *sql.DB) {
 				return
 			}
 			e.log.Error("backup upload failed", "err", err)
+			e.recordError(err)
 		} else {
 			e.log.Info("backup uploaded", "snapshot", manifest.Latest.Key,
 				"size", manifest.Latest.Size, "took", time.Since(start).String())
@@ -515,6 +547,7 @@ func (e *Engine) RunStandby(ctx context.Context) {
 		case err != nil:
 			if ctx.Err() == nil {
 				e.log.Error("standby restore failed", "err", err)
+				e.recordError(err)
 			}
 		case changed:
 			e.log.Info("standby restored snapshot", "snapshot", manifest.Latest.Key,

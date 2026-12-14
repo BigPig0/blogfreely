@@ -1,0 +1,12 @@
+.git
+.github
+dist
+data
+blogfreely
+blogfreely.json
+*.db
+*.db-wal
+*.db-shm
+coverage.out
+Dockerfile
+.dockerignore
