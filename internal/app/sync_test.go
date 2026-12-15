@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +208,76 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 	// the site keeps serving with the swapped database
 	if resp, _ := site.get(t, "/healthz"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz after swap = %d", resp.StatusCode)
+	}
+}
+
+// TestAPIPullTrigger covers the token-authenticated pull trigger used by
+// scheduled tasks: auth is required, an admin token starts a job, and the
+// status endpoint reports its outcome.
+func TestAPIPullTrigger(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	const token = "synctok"
+	if _, err := site.store.DB.Exec(
+		`INSERT INTO api_tokens (token_hash, user_id, name, created_at) VALUES (?, ?, 'cron', ?)`,
+		security.TokenHash(token), admin.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(method, path, bearer string) *http.Response {
+		req, err := http.NewRequest(method, site.server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := do(http.MethodPost, "/api/v1/sync/pull", "")
+	resp.Body.Close()
+	// without an Authorization header the CSRF middleware rejects the POST
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("pull without token = %d, want 403 or 401", resp.StatusCode)
+	}
+	resp = do(http.MethodPost, "/api/v1/sync/pull", "wrong")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("pull with wrong token = %d, want 401", resp.StatusCode)
+	}
+
+	resp = do(http.MethodPost, "/api/v1/sync/pull", token)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("pull with admin token = %d, want 202", resp.StatusCode)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp := do(http.MethodGet, "/api/v1/sync/status", token)
+		var payload struct {
+			Job struct {
+				Done  bool   `json:"done"`
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			} `json:"job"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if payload.Job.Done {
+			if payload.Job.OK || !strings.Contains(payload.Job.Error, "not configured") {
+				t.Fatalf("unexpected job outcome: %+v", payload.Job)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pull job did not finish in time")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

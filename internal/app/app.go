@@ -262,6 +262,10 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/export/media-inventory", a.exportMediaInventory)
 	mux.HandleFunc("GET /api/v1/export/media/file", a.exportMediaFile)
 
+	// Scheduled pull trigger (administrator API token).
+	mux.HandleFunc("POST /api/v1/sync/pull", a.apiSyncPull)
+	mux.HandleFunc("GET /api/v1/sync/status", a.apiSyncStatus)
+
 	// Replica import. Only reachable while restore mode is on (admin
 	// setting); the backup site pushes a restore through it.
 	mux.HandleFunc("GET /api/v1/import/status", a.importGate)

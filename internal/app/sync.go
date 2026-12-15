@@ -68,10 +68,9 @@ func (a *App) syncRemote() (url, token string) {
 		a.store.Setting("sync_remote_token", "")
 }
 
-// adminSyncPull starts a pull job: fetch the remote snapshot and media and
-// swap them into the local data directory in process. The current admin
-// session is preserved across the swap — the snapshot replaces the sessions
-// table too, which would otherwise log the operator out mid-action.
+// adminSyncPull starts a pull job from the admin page button. The current
+// admin session is carried into the applied snapshot (mapped by username),
+// so the operator is not logged out by the swap.
 func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
@@ -85,7 +84,18 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 				s.UserID).Scan(&keepUsername)
 		}
 	}
-	if !a.startSyncJob("pull", func(ctx context.Context) {
+	if !a.startPullJob(keep, keepUsername) {
+		http.Redirect(w, r, "/admin/backup?err=admin.sync_already_running", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/backup?ok=admin.sync_started", http.StatusSeeOther)
+}
+
+// startPullJob launches the pull job: fetch the remote snapshot and media
+// and swap them into the local data directory in process. keep, when set,
+// is the admin session to write into the applied snapshot.
+func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
+	return a.startSyncJob("pull", func(ctx context.Context) {
 		url, token := a.syncRemote()
 		o := remotepull.Options{
 			BaseURL:  url,
@@ -120,11 +130,44 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 		}
 		a.finishSyncJob(true,
 			fmt.Sprintf("已应用远端快照（%d 字节，媒体 %d 个文件已增量更新）", size, media), "")
-	}) {
-		http.Redirect(w, r, "/admin/backup?err=admin.sync_already_running", http.StatusSeeOther)
+	})
+}
+
+// apiSyncPull answers POST /api/v1/sync/pull: an administrator API token
+// starts the same pull job as the admin page button, so scheduled tasks do
+// not need a browser session.
+func (a *App) apiSyncPull(w http.ResponseWriter, r *http.Request) {
+	u := a.apiUser(r)
+	if u == nil {
+		writeJSON(w, 401, map[string]string{"error": "authentication required"})
 		return
 	}
-	http.Redirect(w, r, "/admin/backup?ok=admin.sync_started", http.StatusSeeOther)
+	if !u.IsAdmin() {
+		writeJSON(w, 403, map[string]string{"error": "administrator required"})
+		return
+	}
+	if !a.startPullJob(nil, "") {
+		writeJSON(w, 409, map[string]string{"error": "a sync job is already running"})
+		return
+	}
+	writeJSON(w, 202, map[string]any{"started": true})
+}
+
+// apiSyncStatus answers GET /api/v1/sync/status with the current job state.
+func (a *App) apiSyncStatus(w http.ResponseWriter, r *http.Request) {
+	u := a.apiUser(r)
+	if u == nil {
+		writeJSON(w, 401, map[string]string{"error": "authentication required"})
+		return
+	}
+	if !u.IsAdmin() {
+		writeJSON(w, 403, map[string]string{"error": "administrator required"})
+		return
+	}
+	a.jobMu.Lock()
+	job := a.syncJob
+	a.jobMu.Unlock()
+	writeJSON(w, 200, map[string]any{"job": job})
 }
 
 // captureSession loads a full session row so it can survive a snapshot
