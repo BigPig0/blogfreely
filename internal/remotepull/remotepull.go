@@ -101,7 +101,7 @@ func Fetch(ctx context.Context, o Options, log *slog.Logger) (sha string, size i
 	// within one filesystem.
 	snapPath := filepath.Join(filepath.Dir(o.DBPath), "pull-snapshot.part")
 	sha, size, err = downloadResumable(ctx, client,
-		base+"/api/v1/export/snapshot", o.Token, snapPath)
+		base+"/api/v1/export/snapshot", o.Token, snapPath, log)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("download snapshot: %w", err)
 	}
@@ -206,7 +206,7 @@ func AppliedSHA(dataDir string) string {
 // path via an HTTP range request, and verifies the assembled file against
 // the X-Snapshot-SHA256 header. On success the partial file holds the
 // complete content.
-func downloadResumable(ctx context.Context, client *http.Client, url, token, path string) (sha string, size int64, err error) {
+func downloadOnce(ctx context.Context, client *http.Client, url, token, path string) (sha string, size int64, err error) {
 	var offset int64
 	if info, err := os.Stat(path); err == nil {
 		offset = info.Size()
@@ -348,7 +348,7 @@ func pullMediaIncremental(ctx context.Context, client *http.Client, base, token,
 		if local[entry.Path] == entry.SHA256 {
 			continue // unchanged
 		}
-		if err := downloadMediaFile(ctx, client, base, token, mediaDir, entry); err != nil {
+		if err := downloadMediaFile(ctx, client, base, token, mediaDir, entry, log); err != nil {
 			return downloaded, err
 		}
 		downloaded++
@@ -361,7 +361,7 @@ func pullMediaIncremental(ctx context.Context, client *http.Client, base, token,
 
 // downloadMediaFile fetches a single media file with range resume, writing
 // to a partial sibling file and renaming on completion.
-func downloadMediaFile(ctx context.Context, client *http.Client, base, token, mediaDir string, entry mediaEntry) error {
+func downloadMediaFileOnce(ctx context.Context, client *http.Client, base, token, mediaDir string, entry mediaEntry) error {
 	rel := filepath.FromSlash(entry.Path)
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(mediaDir, rel)), 0o750); err != nil {
 		return err
@@ -438,6 +438,93 @@ func downloadMediaFile(ctx context.Context, client *http.Client, base, token, me
 // pathEscape encodes a slash-separated media path for a query parameter.
 func pathEscape(p string) string {
 	return strings.ReplaceAll(p, "/", "%2F")
+}
+
+// retryableDownloadErr reports whether a download error is worth retrying.
+// HTTP client errors (4xx except 408/429), missing headers and verification
+// mismatches handled elsewhere are not retried.
+func retryableDownloadErr(err error) bool {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "status 4") && !strings.Contains(msg, "408") && !strings.Contains(msg, "429") {
+		return false
+	}
+	if strings.HasPrefix(msg, "remote did not send") {
+		return false
+	}
+	return true
+}
+
+const downloadAttempts = 8
+
+func backoff(ctx context.Context, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Duration(attempt) * 2 * time.Second):
+		return nil
+	}
+}
+
+// downloadResumable downloads the snapshot, retrying interrupted transfers:
+// every attempt resumes at the current partial size, so a slow or flaky
+// link makes progress instead of starting over.
+func downloadResumable(ctx context.Context, client *http.Client, url, token, path string, log *slog.Logger) (string, int64, error) {
+	var lastErr error
+	for attempt := 1; attempt <= downloadAttempts; attempt++ {
+		sha, size, err := downloadOnce(ctx, client, url, token, path)
+		if err == nil {
+			return sha, size, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		if strings.HasPrefix(err.Error(), "sha256 mismatch") {
+			_ = os.Remove(path) // stale/foreign partial content
+		} else if !retryableDownloadErr(err) {
+			return "", 0, err
+		}
+		if attempt < downloadAttempts {
+			var offset int64
+			if info, serr := os.Stat(path); serr == nil {
+				offset = info.Size()
+			}
+			log.Warn("snapshot download interrupted, resuming",
+				"err", err, "attempt", attempt, "offset", offset)
+			if err := backoff(ctx, attempt); err != nil {
+				return "", 0, err
+			}
+		}
+	}
+	return "", 0, fmt.Errorf("after %d attempts: %w", downloadAttempts, lastErr)
+}
+
+// downloadMediaFile retries a single media download the same way.
+func downloadMediaFile(ctx context.Context, client *http.Client, base, token, mediaDir string, entry mediaEntry, log *slog.Logger) error {
+	var lastErr error
+	for attempt := 1; attempt <= downloadAttempts; attempt++ {
+		err := downloadMediaFileOnce(ctx, client, base, token, mediaDir, entry)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if strings.HasPrefix(err.Error(), "sha256 mismatch") {
+			_ = os.Remove(filepath.Join(mediaDir, filepath.FromSlash(entry.Path)) + ".part")
+		} else if !retryableDownloadErr(err) {
+			return err
+		}
+		if attempt < downloadAttempts {
+			log.Warn("media download interrupted, resuming",
+				"file", entry.Path, "err", err, "attempt", attempt)
+			if err := backoff(ctx, attempt); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("after %d attempts: %w", downloadAttempts, lastErr)
 }
 
 func statePath(dataDir string) string { return filepath.Join(dataDir, "pull-state.json") }

@@ -53,13 +53,20 @@ func (a *App) startSyncJob(kind string, fn func(context.Context)) bool {
 	return true
 }
 
-// finishSyncJob records the outcome of the current job.
+// finishSyncJob records the outcome of the current job and logs it so
+// failures are visible in the service journal.
 func (a *App) finishSyncJob(ok bool, summary, errMsg string) {
 	a.jobMu.Lock()
 	a.syncJob.OK = ok
 	a.syncJob.Summary = summary
 	a.syncJob.Error = errMsg
+	kind := a.syncJob.Kind
 	a.jobMu.Unlock()
+	if ok {
+		a.log.Info("sync job finished", "kind", kind, "summary", summary)
+	} else {
+		a.log.Warn("sync job failed", "kind", kind, "err", errMsg)
+	}
 }
 
 // syncRemote reads the pull/push target from the admin settings.

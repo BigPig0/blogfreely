@@ -288,6 +288,9 @@ func (a *App) adminGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Admin pages and their polling endpoints must never be served from
+		// the browser cache: stale forms caused wrong POST targets before.
+		w.Header().Set("Cache-Control", "no-store")
 		if u := currentUser(r); u != nil && !u.IsAdmin() {
 			http.Redirect(w, r, "/me/posts", http.StatusSeeOther)
 			return
