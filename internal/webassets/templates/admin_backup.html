@@ -2,44 +2,66 @@
 {{template "adminbar" .}}
 <div class="admin-head"><h1>{{t "admin.backup"}}</h1></div>
 {{template "flash" .}}
+
 <section class="panel">
-  <p class="muted">{{t "admin.backup_hint"}}</p>
-  <table class="table">
-    <tbody>
-      <tr><th>{{t "admin.role"}}</th><td><code>{{.Backup.Role}}</code></td></tr>
-      <tr><th>{{t "admin.enabled"}}</th><td>{{if .Backup.Enabled}}{{t "common.yes"}}{{else}}{{t "common.no"}}{{end}}</td></tr>
-      <tr><th>{{t "admin.database"}}</th><td><code>{{.Backup.DBPath}}</code> ({{formatBytes .Backup.DBSize}})</td></tr>
-      <tr><th>{{t "admin.endpoint"}}</th><td>{{if .Backup.Endpoint}}{{.Backup.Endpoint}}{{else}}—{{end}}</td></tr>
-      <tr><th>{{t "admin.bucket"}}</th><td>{{if .Backup.Bucket}}{{.Backup.Bucket}}{{else}}—{{end}}</td></tr>
-      <tr><th>{{t "admin.prefix"}}</th><td>{{.Backup.Prefix}}</td></tr>
-      <tr><th>{{t "admin.interval"}}</th><td>{{.Backup.Interval}}</td></tr>
-      <tr><th>{{t "admin.poll"}}</th><td>{{.Backup.Poll}}</td></tr>
-      <tr><th>{{t "admin.retention"}}</th><td>{{.Backup.Retention}}</td></tr>
-    </tbody>
-  </table>
+  <h2>{{t "sync.pull_title"}}</h2>
+  <p class="muted small">{{t "sync.pull_hint"}}</p>
+  <form method="post" action="/admin/backup/pull" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="stack">
+      <label>{{t "sync.remote_url"}}
+        <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
+      </label>
+      <label>{{t "sync.backup_key_input"}}
+        <input type="text" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="off" data-no-autofill>
+      </label>
+      <div class="form-row"><button class="btn" type="submit" id="sync-pull-btn" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.pull_now"}}</button></div>
+    </div>
+  </form>
+  <form method="post" action="/admin/backup/interval" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="form-row">
+      <label>{{t "sync.interval_label"}}
+        <input type="number" name="interval_minutes" min="1" step="1" value="{{.Backup.IntervalMinutes}}">
+      </label>
+      <button class="btn btn-sm" type="submit">{{t "common.save"}}</button>
+    </div>
+  </form>
+  <p class="muted small">{{t "sync.interval_hint"}}</p>
 </section>
+
 <section class="panel">
-  <table class="table">
-    <tbody>
-      <tr><th>{{t "admin.last_upload"}}</th><td>{{formatTime .Backup.LastUploadAt}}{{if .Backup.LastUploadKey}} — <code>{{.Backup.LastUploadKey}}</code>{{end}}</td></tr>
-      <tr><th>{{t "admin.last_restore"}}</th><td>{{formatTime .Backup.AppliedAt}}{{if .Backup.AppliedKey}} — <code>{{.Backup.AppliedKey}}</code>{{end}}</td></tr>
-      <tr><th>{{t "admin.last_error"}}</th><td>{{if .Backup.LastError}}<span class="bad">{{.Backup.LastError}}</span> ({{formatTime .Backup.LastErrorAt}}){{else}}—{{end}}</td></tr>
-    </tbody>
-  </table>
-  <p class="muted small">{{t "admin.backup_role_hint"}}</p>
+  <h2>{{t "sync.push_title"}}</h2>
+  <p class="muted small">{{t "sync.push_hint"}}</p>
+  <form method="post" action="/admin/backup/push" id="sync-push-form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="stack">
+      <label>{{t "sync.remote_url"}}
+        <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
+      </label>
+      <label>{{t "sync.restore_key_input"}}
+        <input type="text" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="off" data-no-autofill>
+      </label>
+      <p class="muted small">{{t "sync.push_note"}}</p>
+      <div class="form-row"><button class="btn" type="submit" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.push_now"}}</button></div>
+    </div>
+  </form>
 </section>
+
+<section class="panel">
+  <h2>{{t "sync.status_title"}}</h2>
+  <p id="sync-status" class="muted small">{{if .Backup.Job.Running}}{{t "sync.status_running"}} ({{.Backup.Job.Kind}}){{else if .Backup.Job.Done}}{{if .Backup.Job.OK}}{{t "sync.status_done"}}: {{.Backup.Job.Summary}}{{else}}{{t "sync.status_failed"}}: {{.Backup.Job.Error}}{{end}}{{else}}{{t "sync.status_idle"}}{{end}}</p>
+  <p class="muted small">{{t "sync.last_applied"}}: {{if .Backup.AppliedSHA}}<code>{{printf "%.12s" .Backup.AppliedSHA}}</code>{{if not .Backup.PulledAt.IsZero}}（{{formatTime .Backup.PulledAt}}）{{end}}{{else}}—{{end}}</p>
+</section>
+
 <section class="panel">
   <h2>{{t "sync.backup_mode_title"}}</h2>
   {{if .Backup.BackupMode}}
   <p><span class="bad">{{t "sync.backup_mode_on"}}</span></p>
-  <table class="table">
-    <tbody>
-      <tr><th>{{t "sync.backup_key"}}</th><td>
-        <code class="secret" data-secret="{{.Backup.BackupToken}}">••••••••</code>
-        <button class="btn btn-sm" type="button" data-toggle-secret>{{t "sync.reveal"}}</button>
-      </td></tr>
-    </tbody>
-  </table>
+  <p class="muted small">{{t "sync.backup_key"}}:
+    <code class="secret" data-secret="{{.Backup.BackupToken}}">••••••••</code>
+    <button class="btn btn-sm" type="button" data-toggle-secret>{{t "sync.reveal"}}</button>
+  </p>
   <div class="form-row">
     <form method="post" action="/admin/backup/backup-mode">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -53,7 +75,7 @@
     </form>
   </div>
   {{else}}
-  <p class="muted">{{t "sync.backup_mode_hint"}}</p>
+  <p class="muted small">{{t "sync.backup_mode_hint"}}</p>
   <form method="post" action="/admin/backup/backup-mode">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="action" value="on">
@@ -61,66 +83,16 @@
   </form>
   {{end}}
 </section>
-<section class="panel">
-  <h2>{{t "sync.interval_title"}}</h2>
-  <form method="post" action="/admin/backup/interval" autocomplete="off">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <div class="form-row">
-    <label>{{t "sync.interval_label"}}
-      <input type="number" name="interval_minutes" min="1" step="1" value="{{.Backup.IntervalMinutes}}">
-    </label>
-    <button class="btn" type="submit">{{t "common.save"}}</button>
-  </div>
-  </form>
-  <p class="muted small">{{t "sync.interval_hint"}}</p>
-</section>
-<section class="panel">
-  <h2>{{t "sync.pull_title"}}</h2>
-  <p class="muted small">{{t "sync.pull_hint"}}</p>
-  <form method="post" action="/admin/backup/pull" autocomplete="off">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <div class="stack">
-    <label>{{t "sync.remote_url"}}
-      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
-    </label>
-    <label>{{t "sync.remote_token"}}
-      <input type="text" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="off" data-no-autofill>
-    </label>
-    <div class="form-row"><button class="btn" type="submit" id="sync-pull-btn" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.pull_now"}}</button></div>
-  </div>
-  </form>
-</section>
-<section class="panel">
-  <h2>{{t "sync.push_title"}}</h2>
-  <p class="muted small">{{t "sync.push_hint"}}</p>
-  <form method="post" action="/admin/backup/push" id="sync-push-form" autocomplete="off">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <div class="stack">
-    <label>{{t "sync.remote_url"}}
-      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
-    </label>
-    <label>{{t "sync.remote_token"}}
-      <input type="text" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="off" data-no-autofill>
-    </label>
-    <p class="muted small">{{t "sync.push_note"}}</p>
-    <div class="form-row"><button class="btn" type="submit" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.push_now"}}</button></div>
-  </div>
-  </form>
-</section>
+
 <section class="panel">
   <h2>{{t "sync.receive_title"}}</h2>
   {{if .Backup.RestoreMode}}
   <p><span class="bad">{{t "sync.receive_on"}}</span></p>
-  <table class="table">
-    <tbody>
-      <tr><th>{{t "sync.receive_token"}}</th><td>
-        <code class="secret" data-secret="{{.Backup.RestoreToken}}">••••••••</code>
-        <button class="btn btn-sm" type="button" data-toggle-secret>{{t "sync.reveal"}}</button>
-      </td></tr>
-      <tr><th>{{t "sync.receive_staged_snapshot"}}</th><td>{{formatBytes .Backup.StagedSnapshot}}</td></tr>
-      <tr><th>{{t "sync.receive_staged_media"}}</th><td>{{formatBytes .Backup.StagedMedia}}</td></tr>
-    </tbody>
-  </table>
+  <p class="muted small">{{t "sync.receive_token"}}:
+    <code class="secret" data-secret="{{.Backup.RestoreToken}}">••••••••</code>
+    <button class="btn btn-sm" type="button" data-toggle-secret>{{t "sync.reveal"}}</button>
+  </p>
+  <p class="muted small">{{t "sync.receive_staged_snapshot"}}: {{formatBytes .Backup.StagedSnapshot}} · {{t "sync.receive_staged_media"}}: {{formatBytes .Backup.StagedMedia}}</p>
   <div class="form-row">
     <form method="post" action="/admin/backup/restore-mode">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -134,7 +106,7 @@
     </form>
   </div>
   {{else}}
-  <p class="muted">{{t "sync.receive_hint"}}</p>
+  <p class="muted small">{{t "sync.receive_hint"}}</p>
   <form method="post" action="/admin/backup/restore-mode">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="action" value="on">
@@ -142,6 +114,7 @@
   </form>
   {{end}}
 </section>
+
 <section class="panel">
   <h2>{{t "sync.history_title"}}</h2>
   {{if .Backup.History}}
@@ -158,15 +131,7 @@
   <p class="muted small">{{t "sync.history_empty"}}</p>
   {{end}}
 </section>
-<section class="panel">
-  <h2>{{t "sync.status_title"}}</h2>
-  <p id="sync-status" class="muted small">{{if .Backup.Job.Running}}{{t "sync.status_running"}} ({{.Backup.Job.Kind}}){{else if .Backup.Job.Done}}{{if .Backup.Job.OK}}{{t "sync.status_done"}}: {{.Backup.Job.Summary}}{{else}}{{t "sync.status_failed"}}: {{.Backup.Job.Error}}{{end}}{{else}}{{t "sync.status_idle"}}{{end}}</p>
-  <table class="table">
-    <tbody>
-      <tr><th>{{t "sync.last_applied"}}</th><td>{{if .Backup.AppliedSHA}}<code>{{printf "%.12s" .Backup.AppliedSHA}}</code>{{if not .Backup.PulledAt.IsZero}}（{{formatTime .Backup.PulledAt}}）{{end}}{{else}}—{{end}}</td></tr>
-    </tbody>
-  </table>
-</section>
+
 <script nonce="{{.Nonce}}">
 (function () {
   var out = document.getElementById("sync-status");

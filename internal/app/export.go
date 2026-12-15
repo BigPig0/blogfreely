@@ -120,7 +120,9 @@ func (a *App) exportSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	a.recordSync("备份", fmt.Sprintf("客户端 %s 下载了快照", a.clientIP(r)))
+	if r.Method == http.MethodGet {
+		a.recordSync("备份", fmt.Sprintf("客户端 %s 下载了快照", a.clientIP(r)))
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	snapPath, sha, err := a.stagedSnapshot(ctx)

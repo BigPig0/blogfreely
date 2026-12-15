@@ -586,10 +586,14 @@ func TestAdminBackupStatusPage(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d: %s", resp.StatusCode, body)
 	}
-	for _, want := range []string{"primary", "备份与灾备"} {
+	for _, want := range []string{"备份还原", "备份模式", "还原模式", "备份与还原历史"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("backup page does not contain %q", want)
 		}
+	}
+	// the old object-storage status table is gone
+	if strings.Contains(body, "Retention") || strings.Contains(body, "Bucket") {
+		t.Errorf("backup page still shows the removed object-storage status")
 	}
 }
 

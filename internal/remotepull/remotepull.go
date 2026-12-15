@@ -96,17 +96,25 @@ func Fetch(ctx context.Context, o Options, log *slog.Logger) (sha string, size i
 		}
 	}
 
-	// ---- snapshot (resumable) ----
+	// ---- snapshot (incremental: skip when unchanged, resumable otherwise) ----
 	// Download next to the target database so the final rename is atomic
 	// within one filesystem.
 	snapPath := filepath.Join(filepath.Dir(o.DBPath), "pull-snapshot.part")
-	sha, size, err = downloadResumable(ctx, client,
-		base+"/api/v1/export/snapshot", o.Token, snapPath, log)
-	if err != nil {
-		return "", 0, 0, fmt.Errorf("download snapshot: %w", err)
+	snapUnchanged := false
+	if applied := AppliedSHA(o.DataDir); applied != "" {
+		if remoteSHA, n, ok := headSnapshot(ctx, client, base+"/api/v1/export/snapshot", o.Token); ok && remoteSHA == applied {
+			sha, size, snapUnchanged = remoteSHA, n, true
+		}
 	}
-	if err := db.Verify(snapPath); err != nil {
-		return "", 0, 0, fmt.Errorf("verify snapshot: %w", err)
+	if !snapUnchanged {
+		sha, size, err = downloadResumable(ctx, client,
+			base+"/api/v1/export/snapshot", o.Token, snapPath, log)
+		if err != nil {
+			return "", 0, 0, fmt.Errorf("download snapshot: %w", err)
+		}
+		if err := db.Verify(snapPath); err != nil {
+			return "", 0, 0, fmt.Errorf("verify snapshot: %w", err)
+		}
 	}
 
 	// ---- media (incremental) ----
@@ -419,6 +427,34 @@ func downloadMediaFileOnce(ctx context.Context, client *http.Client, base, token
 // pathEscape encodes a slash-separated media path for a query parameter.
 func pathEscape(p string) string {
 	return strings.ReplaceAll(p, "/", "%2F")
+}
+
+// headSnapshot asks the remote for the current snapshot SHA-256 without
+// downloading it; on any error it reports false so the caller falls back to
+// a normal download.
+func headSnapshot(ctx context.Context, client *http.Client, url, token string) (string, int64, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return "", 0, false
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, false
+	}
+	sha := resp.Header.Get("X-Snapshot-SHA256")
+	if sha == "" {
+		return "", 0, false
+	}
+	var size int64
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		fmt.Sscanf(cl, "%d", &size)
+	}
+	return sha, size, true
 }
 
 // retryableDownloadErr reports whether a download error is worth retrying.
