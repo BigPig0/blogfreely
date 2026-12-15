@@ -36,7 +36,7 @@ func (a *App) toggleFollow(w http.ResponseWriter, r *http.Request, follow bool) 
 			return
 		}
 	}
-	next := sanitizeNext(r.FormValue("next"))
+	next := a.stripBasePath(sanitizeNext(r.FormValue("next")))
 	if next == "" {
 		next = "/" + blog.Alias + "/"
 	}

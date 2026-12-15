@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -325,5 +326,43 @@ func TestFormsBehindSubpathProxy(t *testing.T) {
 	}
 	if strings.Contains(backup, `f.action`) || strings.Contains(backup, `createElement("form")`) {
 		t.Fatalf("backup page still builds the pull form from JavaScript")
+	}
+}
+
+// TestLoginTargetStripsProxyBasePath covers the double-prefix bug: behind a
+// proxy mounted at /blog, Referer and next values may already carry the
+// prefix and must not be emitted again.
+func TestLoginTargetStripsProxyBasePath(t *testing.T) {
+	base, err := url.Parse("http://example.test/blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{base: base}
+
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/login", nil)
+	req.Header.Set("Referer", "http://example.test/blog/")
+	if got := a.loginTarget(req, ""); got != "/" {
+		t.Fatalf("referer with base path => %q, want /", got)
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "http://example.test/login", nil)
+	req2.Header.Set("Referer", "http://example.test/blog/admin")
+	if got := a.loginTarget(req2, ""); got != "/admin" {
+		t.Fatalf("referer with base path => %q, want /admin", got)
+	}
+	if got := a.loginTarget(req2, "/blog/admin"); got != "/admin" {
+		t.Fatalf("next with base path => %q, want /admin", got)
+	}
+	if got := a.loginTarget(req2, "/admin"); got != "/admin" {
+		t.Fatalf("plain next => %q, want /admin", got)
+	}
+
+	// without a base path the values pass through unchanged
+	plain, err := url.Parse("http://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (&App{base: plain}).loginTarget(req2, "/admin"); got != "/admin" {
+		t.Fatalf("no prefix => %q", got)
 	}
 }

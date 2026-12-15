@@ -110,7 +110,7 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
 	if u := currentUser(r); u != nil {
-		http.Redirect(w, r, loginTarget(r, r.URL.Query().Get("next")), http.StatusSeeOther)
+		http.Redirect(w, r, a.loginTarget(r, r.URL.Query().Get("next")), http.StatusSeeOther)
 		return
 	}
 	a.render(w, r, 200, "login", &Page{Title: a.i18n.T(currentLang(r), "auth.login"),
@@ -148,20 +148,39 @@ func (a *App) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limits.Reset("login:" + ip)
-	http.Redirect(w, r, loginTarget(r, next), http.StatusSeeOther)
+	http.Redirect(w, r, a.loginTarget(r, next), http.StatusSeeOther)
 }
 
 // loginTarget returns where to send a user after signing in. It honours a
 // validated next path, then falls back to the page the login form was opened
 // from, and finally to the site home page. It never forces a dashboard jump.
-func loginTarget(r *http.Request, next string) string {
-	if next = sanitizeNext(next); next != "" && next != "/login" && !strings.HasPrefix(next, "/login?") {
+// stripBasePath removes the public base path (from base_url) from an
+// app-internal path value. Behind a reverse proxy with a URL prefix such as
+// /blog, form fields and Referer values may already carry that prefix;
+// emitting it again would double it after the proxy adds one.
+func (a *App) stripBasePath(p string) string {
+	base := strings.TrimSuffix(a.base.Path, "/")
+	if base == "" || base == "/" || p == "" {
+		return p
+	}
+	if p == base {
+		return "/"
+	}
+	if strings.HasPrefix(p, base+"/") {
+		return strings.TrimPrefix(p, base)
+	}
+	return p
+}
+
+func (a *App) loginTarget(r *http.Request, next string) string {
+	next = a.stripBasePath(sanitizeNext(next))
+	if next != "" && next != "/login" && !strings.HasPrefix(next, "/login?") {
 		return next
 	}
 	if ref := r.Header.Get("Referer"); ref != "" {
 		if u, err := url.Parse(ref); err == nil && u.Host == r.Host &&
 			(u.Scheme == "http" || u.Scheme == "https") {
-			p := u.EscapedPath()
+			p := a.stripBasePath(u.EscapedPath())
 			if p == "" {
 				p = "/"
 			}
