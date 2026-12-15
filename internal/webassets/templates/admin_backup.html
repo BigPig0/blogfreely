@@ -91,7 +91,7 @@
     f.appendChild(c); document.body.appendChild(f); f.submit();
   });
   function refresh() {
-    fetch("/admin/backup/sync-status.json", {credentials: "same-origin"})
+    fetch(location.pathname.replace(/\/$/, "") + "/sync-status.json", {credentials: "same-origin"})
       .then(function (r) { return r.json(); })
       .then(function (d) {
         var j = d.job || {};
