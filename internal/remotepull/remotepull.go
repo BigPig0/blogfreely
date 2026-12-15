@@ -161,30 +161,11 @@ func ApplyStaged(o Options, sha string, log *slog.Logger) (changed bool, err err
 	// db.Verify opened the snapshot, leaving WAL companions behind.
 	_ = os.Remove(snapPath + "-wal")
 	_ = os.Remove(snapPath + "-shm")
-	// The applied snapshot carries the remote's settings table. Keep
-	// this replica's own pull configuration so the next run still knows
-	// where to fetch from.
-	if err := RestorePullSettings(o); err != nil {
-		log.Warn("could not restore pull settings", "err", err)
-	}
 	if err := WriteAppliedState(o.DataDir, sha); err != nil {
 		return true, err
 	}
 	log.Info("applied remote snapshot", "sha256", sha)
 	return true, nil
-}
-
-// RestorePullSettings writes sync_remote_url and sync_remote_token back
-// into the freshly applied database.
-func RestorePullSettings(o Options) error {
-	database, err := db.Open(o.DBPath) // idempotent migrations
-	if err != nil {
-		return err
-	}
-	defer database.Close()
-	_, err = database.Exec(`INSERT INTO settings (key, value) VALUES ('sync_remote_url', ?), ('sync_remote_token', ?)
-		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, o.BaseURL, o.Token)
-	return err
 }
 
 // WriteAppliedState records the SHA-256 of the snapshot applied last.
@@ -525,42 +506,6 @@ func downloadMediaFile(ctx context.Context, client *http.Client, base, token, me
 		}
 	}
 	return fmt.Errorf("after %d attempts: %w", downloadAttempts, lastErr)
-}
-
-// HistoryEntry mirrors one backup event from the remote site.
-type HistoryEntry struct {
-	Time    time.Time `json:"time"`
-	Kind    string    `json:"kind"`
-	Message string    `json:"message"`
-}
-
-// History fetches the remote site's backup history so the local page can
-// show both servers' activity.
-func History(ctx context.Context, o Options) ([]HistoryEntry, error) {
-	if err := o.validate(); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		strings.TrimRight(o.BaseURL, "/")+"/api/v1/export/history", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+o.Token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %s", resp.Status)
-	}
-	var payload struct {
-		Entries []HistoryEntry `json:"entries"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
-		return nil, err
-	}
-	return payload.Entries, nil
 }
 
 func statePath(dataDir string) string { return filepath.Join(dataDir, "pull-state.json") }

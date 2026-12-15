@@ -42,10 +42,11 @@ var exportMu sync.Mutex // serializes snapshot staging
 // the backup page: backup mode must be on and the bearer token must equal
 // the single backup key. This keeps pulling independent of user accounts.
 func (a *App) exportAuth(r *http.Request) (bool, error) {
-	if a.store.Setting("backup_mode", "0") != "1" {
+	cfg := a.readSyncConfig()
+	if !cfg.BackupMode {
 		return true, errors.New("backup mode is disabled")
 	}
-	key := a.store.Setting("sync_backup_token", "")
+	key := cfg.BackupToken
 	if key == "" {
 		return true, errors.New("backup mode is disabled")
 	}
@@ -328,22 +329,4 @@ func fileSHA256(path string) string {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// exportHistory answers GET /api/v1/export/history with the backup events of
-// this site, so the backup site can show both sides' history.
-func (a *App) exportHistory(w http.ResponseWriter, r *http.Request) {
-	if ok, err := a.exportAuth(r); err != nil {
-		status := http.StatusUnauthorized
-		if ok {
-			status = http.StatusForbidden
-		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
-		return
-	}
-	entries := a.readHistory()
-	if len(entries) > 60 {
-		entries = entries[len(entries)-60:]
-	}
-	writeJSON(w, 200, map[string]any{"entries": entries})
 }

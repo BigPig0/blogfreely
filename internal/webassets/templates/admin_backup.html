@@ -62,6 +62,19 @@
   {{end}}
 </section>
 <section class="panel">
+  <h2>{{t "sync.interval_title"}}</h2>
+  <form method="post" action="/admin/backup/interval" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="form-row">
+    <label>{{t "sync.interval_label"}}
+      <input type="number" name="interval_minutes" min="1" step="1" value="{{.Backup.IntervalMinutes}}">
+    </label>
+    <button class="btn" type="submit">{{t "common.save"}}</button>
+  </div>
+  </form>
+  <p class="muted small">{{t "sync.interval_hint"}}</p>
+</section>
+<section class="panel">
   <h2>{{t "sync.pull_title"}}</h2>
   <p class="muted small">{{t "sync.pull_hint"}}</p>
   <form method="post" action="/admin/backup/pull" autocomplete="off">

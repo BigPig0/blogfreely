@@ -34,18 +34,19 @@ type BackupView struct {
 	AppliedAt     time.Time
 
 	// Remote pull/push (admin UI actions).
-	SyncRemoteURL  string
-	HasSyncToken   bool
-	Job            SyncJob
-	BackupMode     bool
-	BackupToken    string
-	RestoreMode    bool
-	RestoreToken   string
-	History        []HistoryEntry
-	StagedSnapshot int64
-	StagedMedia    int64
-	AppliedSHA     string
-	PulledAt       time.Time
+	SyncRemoteURL   string
+	HasSyncToken    bool
+	Job             SyncJob
+	BackupMode      bool
+	BackupToken     string
+	RestoreMode     bool
+	RestoreToken    string
+	History         []HistoryEntry
+	StagedSnapshot  int64
+	StagedMedia     int64
+	AppliedSHA      string
+	PulledAt        time.Time
+	IntervalMinutes int
 }
 
 type replicaState struct {
@@ -87,12 +88,14 @@ func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
 			view.LastErrorAt = state.LastErrorAt
 		}
 	}
-	view.SyncRemoteURL = a.store.Setting("sync_remote_url", "")
-	view.HasSyncToken = a.store.Setting("sync_remote_token", "") != ""
-	view.BackupMode = a.store.Setting("backup_mode", "0") == "1"
-	view.BackupToken = a.store.Setting("sync_backup_token", "")
-	view.RestoreMode = a.store.Setting("restore_mode", "0") == "1"
-	view.RestoreToken = a.store.Setting("sync_restore_token", "")
+	ov := a.readSyncConfig()
+	view.SyncRemoteURL = ov.RemoteURL
+	view.HasSyncToken = ov.RemoteToken != ""
+	view.BackupMode = ov.BackupMode
+	view.BackupToken = ov.BackupToken
+	view.RestoreMode = ov.RestoreMode
+	view.RestoreToken = ov.RestoreToken
+	view.IntervalMinutes = ov.IntervalMinutes
 	view.History = a.recentHistory()
 	view.StagedSnapshot = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "snapshot.part"))
 	view.StagedMedia = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "media.part"))

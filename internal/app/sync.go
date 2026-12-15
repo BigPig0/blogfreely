@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,10 +72,10 @@ func (a *App) finishSyncJob(ok bool, summary, errMsg string) {
 	}
 }
 
-// syncRemote reads the pull/push target from the admin settings.
+// syncRemote reads the pull/push target from the local sync config file.
 func (a *App) syncRemote() (url, token string) {
-	return a.store.Setting("sync_remote_url", ""),
-		a.store.Setting("sync_remote_token", "")
+	cfg := a.readSyncConfig()
+	return cfg.RemoteURL, cfg.RemoteToken
 }
 
 // adminSyncPull starts a pull job from the admin page button. The current
@@ -86,20 +87,22 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 	}
 	// The pull form carries the same remote url + token pair as the push
 	// form: the url replaces the stored one, a blank token keeps it.
-	kv := map[string]string{}
-	if url := strings.TrimSpace(r.FormValue("sync_remote_url")); url != "" {
-		kv["sync_remote_url"] = url
-	}
-	if token := strings.TrimSpace(r.FormValue("sync_remote_token")); token != "" {
-		kv["sync_remote_token"] = token
-	}
-	if len(kv) > 0 {
-		if err := a.store.SetSettings(kv); err != nil {
+	url := strings.TrimSpace(r.FormValue("sync_remote_url"))
+	token := strings.TrimSpace(r.FormValue("sync_remote_token"))
+	if url != "" || token != "" {
+		if err := a.updateSyncConfig(func(c *localSyncConfig) {
+			if url != "" {
+				c.RemoteURL = url
+			}
+			if token != "" {
+				c.RemoteToken = token
+			}
+		}); err != nil {
 			http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
 			return
 		}
 	}
-	if url, token := a.syncRemote(); strings.TrimSpace(url) == "" || strings.TrimSpace(token) == "" {
+	if cfg := a.readSyncConfig(); strings.TrimSpace(cfg.RemoteURL) == "" || strings.TrimSpace(cfg.RemoteToken) == "" {
 		http.Redirect(w, r, "/admin/backup?err=admin.sync_missing_target", http.StatusSeeOther)
 		return
 	}
@@ -138,13 +141,6 @@ func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
 			a.finishSyncJob(false, "", err.Error())
 			return
 		}
-		if hist, herr := remotepull.History(ctx, o); herr == nil {
-			remote := make([]HistoryEntry, 0, len(hist))
-			for _, h := range hist {
-				remote = append(remote, HistoryEntry{Time: h.Time, Kind: "备份", Message: h.Message})
-			}
-			a.mergeHistory(remote)
-		}
 		if remotepull.AppliedSHA(a.cfg.DataDir) == sha {
 			msg := fmt.Sprintf("数据已是最新（%d 字节，媒体 %d 个文件已增量更新）", size, media)
 			a.recordSync("拉取", msg)
@@ -182,7 +178,7 @@ func (a *App) authorizedSyncTrigger(r *http.Request) bool {
 	if u := a.apiUser(r); u != nil && u.IsAdmin() {
 		return true
 	}
-	key := a.store.Setting("sync_remote_token", "")
+	key := a.readSyncConfig().RemoteToken
 	if key == "" {
 		return false
 	}
@@ -257,11 +253,9 @@ func (a *App) hotSwapSnapshot(o remotepull.Options, sha string) error {
 	if err := a.swapDatabaseFile(staged); err != nil {
 		return err
 	}
-	// The applied snapshot carries the remote settings table; restore this
-	// replica's own pull configuration on the new file.
-	if err := remotepull.RestorePullSettings(o); err != nil {
-		a.log.Warn("could not restore pull settings", "err", err)
-	}
+	// Operational configuration lives in its own file; just make sure a
+	// legacy snapshot cannot reintroduce those keys into the new database.
+	a.cleanOpsSettings()
 	_ = remotepull.WriteAppliedState(a.cfg.DataDir, sha)
 	a.log.Info("hot-swapped database", "sha256", sha)
 	return nil
@@ -334,9 +328,9 @@ func (a *App) adminSyncPush(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/backup?err=admin.sync_missing_target", http.StatusSeeOther)
 		return
 	}
-	if err := a.store.SetSettings(map[string]string{
-		"sync_remote_url":   url,
-		"sync_remote_token": token,
+	if err := a.updateSyncConfig(func(c *localSyncConfig) {
+		c.RemoteURL = url
+		c.RemoteToken = token
 	}); err != nil {
 		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
 		return
@@ -371,27 +365,37 @@ func (a *App) adminSyncPush(w http.ResponseWriter, r *http.Request) {
 // setModeKey applies an on/off/refresh action to a mode flag plus its
 // single key: on generates a key when none exists, refresh always rotates
 // it, off disables the mode and clears the key.
-func (a *App) setModeKey(modeKey, tokenKey, action string) error {
-	kv := map[string]string{}
-	switch action {
-	case "on", "refresh":
-		token := a.store.Setting(tokenKey, "")
-		if token == "" || action == "refresh" {
-			generated, err := security.RandomToken(24)
-			if err != nil {
-				return err
-			}
-			token = generated
-		}
-		kv[modeKey] = "1"
-		kv[tokenKey] = token
-	case "off":
-		kv[modeKey] = "0"
-		kv[tokenKey] = ""
-	default:
+func (a *App) setModeKey(modeKey, action string) error {
+	if action != "on" && action != "off" && action != "refresh" {
 		return errors.New("action must be on, off or refresh")
 	}
-	return a.store.SetSettings(kv)
+	var generated string
+	if action == "on" || action == "refresh" {
+		tok, err := security.RandomToken(24)
+		if err != nil {
+			return err
+		}
+		generated = tok
+	}
+	return a.updateSyncConfig(func(c *localSyncConfig) {
+		mode, token := &c.BackupMode, &c.BackupToken
+		if modeKey == "restore_mode" {
+			mode, token = &c.RestoreMode, &c.RestoreToken
+		}
+		switch action {
+		case "on":
+			if *token == "" {
+				*token = generated
+			}
+			*mode = true
+		case "refresh":
+			*token = generated
+			*mode = true
+		case "off":
+			*mode = false
+			*token = ""
+		}
+	})
 }
 
 // adminBackupMode toggles backup mode (this site may be pulled from) and
@@ -400,7 +404,7 @@ func (a *App) adminBackupMode(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
 	}
-	if err := a.setModeKey("backup_mode", "sync_backup_token", r.FormValue("action")); err != nil {
+	if err := a.setModeKey("backup_mode", r.FormValue("action")); err != nil {
 		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
 		return
 	}
@@ -413,7 +417,7 @@ func (a *App) adminRestoreMode(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
 	}
-	if err := a.setModeKey("restore_mode", "sync_restore_token", r.FormValue("action")); err != nil {
+	if err := a.setModeKey("restore_mode", r.FormValue("action")); err != nil {
 		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
 		return
 	}
@@ -421,6 +425,61 @@ func (a *App) adminRestoreMode(w http.ResponseWriter, r *http.Request) {
 	a.restoreReceiver = nil // invalidate the cached receiver
 	a.restoreMu.Unlock()
 	http.Redirect(w, r, "/admin/backup?ok=admin.saved", http.StatusSeeOther)
+}
+
+// adminSyncInterval saves the automatic backup interval (minutes).
+func (a *App) adminSyncInterval(w http.ResponseWriter, r *http.Request) {
+	if a.requireAdmin(w, r) == nil {
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("interval_minutes")))
+	if err != nil || n < 1 {
+		http.Redirect(w, r, "/admin/backup?err=admin.invalid_number", http.StatusSeeOther)
+		return
+	}
+	if err := a.updateSyncConfig(func(c *localSyncConfig) {
+		c.IntervalMinutes = n
+	}); err != nil {
+		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/backup?ok=admin.saved", http.StatusSeeOther)
+}
+
+// syncLoop runs the automatic backup: when a remote target is configured
+// and the interval since the last pull attempt has elapsed, it starts the
+// same pull job as the admin page button.
+func (a *App) syncLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-ticker.C:
+			a.maybeAutoPull()
+		}
+	}
+}
+
+func (a *App) maybeAutoPull() {
+	cfg := a.readSyncConfig()
+	if cfg.RestoreMode || cfg.RemoteURL == "" || cfg.RemoteToken == "" {
+		return
+	}
+	interval := time.Duration(cfg.IntervalMinutes) * time.Minute
+	entries := a.readHistory()
+	var last time.Time
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Kind == "拉取" {
+			last = entries[i].Time
+			break
+		}
+	}
+	if !last.IsZero() && time.Since(last) < interval {
+		return
+	}
+	a.startPullJob(nil, "")
 }
 
 // adminSyncStatus answers the polling request of the backup page with the
@@ -434,10 +493,11 @@ func (a *App) adminSyncStatus(w http.ResponseWriter, r *http.Request) {
 	a.jobMu.Unlock()
 
 	resp := map[string]any{"job": job}
-	restoreMode := a.store.Setting("restore_mode", "0") == "1"
+	cfg := a.readSyncConfig()
+	restoreMode := cfg.RestoreMode
 	resp["restore_mode"] = restoreMode
 	if restoreMode {
-		token := a.store.Setting("sync_restore_token", "")
+		token := cfg.RestoreToken
 		if token != "" {
 			resp["restore_token"] = token
 		}
@@ -473,11 +533,12 @@ func (a *App) hotSwapFromImport(staged string) error {
 // this site). Applying a snapshot turns restore mode off automatically by
 // replacing the settings table with the backup's.
 func (a *App) importGate(w http.ResponseWriter, r *http.Request) {
-	if a.store.Setting("restore_mode", "0") != "1" {
+	cfg := a.readSyncConfig()
+	if !cfg.RestoreMode {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "restore mode is disabled"})
 		return
 	}
-	token := a.store.Setting("sync_restore_token", "")
+	token := cfg.RestoreToken
 	if token == "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "restore mode is disabled"})
 		return

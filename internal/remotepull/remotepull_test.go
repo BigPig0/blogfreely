@@ -188,31 +188,6 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		t.Fatalf("media content: %q, %v", got, err)
 	}
 
-	// The applied snapshot must not wipe the replica's own pull settings,
-	// otherwise the next run would no longer know where to fetch from.
-	check, err := db.OpenReadOnly(o.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored := map[string]string{}
-	rows, err := check.Query(
-		`SELECT key, value FROM settings WHERE key LIKE 'sync_remote_%'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var k, val string
-		if err := rows.Scan(&k, &val); err != nil {
-			t.Fatal(err)
-		}
-		stored[k] = val
-	}
-	rows.Close()
-	check.Close()
-	if stored["sync_remote_url"] != o.BaseURL || stored["sync_remote_token"] != o.Token {
-		t.Fatalf("pull settings not preserved: %v", stored)
-	}
-
 	res2, err := Pull(context.Background(), o, slog.Default())
 	if err != nil {
 		t.Fatalf("second pull: %v", err)

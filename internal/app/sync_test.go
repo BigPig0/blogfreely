@@ -36,12 +36,12 @@ func TestRestoreModeImportFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("enable restore mode status = %d", resp.StatusCode)
 	}
-	token := site.store.Setting("sync_restore_token", "")
+	token := site.app.readSyncConfig().RestoreToken
 	if token == "" {
 		t.Fatalf("restore mode did not generate a token")
 	}
-	if site.store.Setting("restore_mode", "") != "1" {
-		t.Fatalf("restore_mode setting not saved")
+	if !site.app.readSyncConfig().RestoreMode {
+		t.Fatalf("restore mode not enabled")
 	}
 
 	// a backup site pushes its data through the import API
@@ -81,7 +81,7 @@ func TestRestoreModeImportFlow(t *testing.T) {
 	if got := site.store.Setting("restore_test", ""); got != "pushed" {
 		t.Fatalf("restored content missing: %q", got)
 	}
-	if site.store.Setting("restore_mode", "") != "1" {
+	if !site.app.readSyncConfig().RestoreMode {
 		t.Fatalf("restore mode should survive the applied snapshot until the admin closes it")
 	}
 	if got, err := os.ReadFile(filepath.Join(site.app.cfg.MediaDir(), "r.txt")); err != nil || string(got) != "restored" {
@@ -115,9 +115,9 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 		`INSERT INTO settings (key, value) VALUES ('pull_test', 'v1')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := primary.store.SetSettings(map[string]string{
-		"backup_mode":       "1",
-		"sync_backup_token": "primtok",
+	if err := primary.app.updateSyncConfig(func(c *localSyncConfig) {
+		c.BackupMode = true
+		c.BackupToken = "primtok"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("start pull status = %d", resp.StatusCode)
 	}
-	if got := site.store.Setting("sync_remote_token", ""); got != "primtok" {
+	if got := site.app.readSyncConfig().RemoteToken; got != "primtok" {
 		t.Fatalf("pull form did not save the remote token: %q", got)
 	}
 
@@ -204,8 +204,12 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 	if got := site.store.Setting("pull_test", ""); got != "v1" {
 		t.Fatalf("pulled content missing: %q", got)
 	}
-	if got := site.store.Setting("sync_remote_url", ""); got != primary.server.URL {
-		t.Fatalf("sync settings not preserved: %q", got)
+	if got := site.app.readSyncConfig().RemoteURL; got != primary.server.URL {
+		t.Fatalf("sync config not preserved: %q", got)
+	}
+	// operational keys must not live in (or come back into) the database
+	if v := site.store.Setting("backup_mode", ""); v != "" {
+		t.Fatalf("operational setting leaked into the database: %q", v)
 	}
 	// the site keeps serving with the swapped database
 	if resp, _ := site.get(t, "/healthz"); resp.StatusCode != http.StatusOK {
@@ -405,8 +409,8 @@ func TestBackupModeKeyExportAuth(t *testing.T) {
 		t.Fatalf("export before backup mode = %d, want 403", got)
 	}
 	postMode("on")
-	key := site.store.Setting("sync_backup_token", "")
-	if key == "" || site.store.Setting("backup_mode", "") != "1" {
+	key := site.app.readSyncConfig().BackupToken
+	if key == "" || !site.app.readSyncConfig().BackupMode {
 		t.Fatalf("backup mode did not generate a key")
 	}
 	if got := export(key); got != http.StatusOK {
@@ -417,7 +421,7 @@ func TestBackupModeKeyExportAuth(t *testing.T) {
 	}
 
 	postMode("refresh")
-	key2 := site.store.Setting("sync_backup_token", "")
+	key2 := site.app.readSyncConfig().BackupToken
 	if key2 == "" || key2 == key {
 		t.Fatalf("refresh did not rotate the key")
 	}
