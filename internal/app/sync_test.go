@@ -281,3 +281,40 @@ func TestAPIPullTrigger(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// TestFormsBehindSubpathProxy guards the two proxy-hostile patterns:
+// dynamic forms with root-absolute JS actions (the pull button) and
+// credential fields browsers eagerly autofill.
+func TestFormsBehindSubpathProxy(t *testing.T) {
+	site := newTestSite(t)
+
+	// setup page: credential fields must opt out of eager autofill
+	_, setup := site.get(t, "/setup")
+	for _, want := range []string{
+		`name="username"`, `name="password"`, `data-no-autofill`, `autocomplete="new-password"`,
+	} {
+		if !strings.Contains(setup, want) {
+			t.Fatalf("setup page missing %s", want)
+		}
+	}
+
+	site.bootstrap(t)
+	site.login(t)
+
+	// settings page: remote sync fields must not be prefilled by the browser
+	_, settings := site.get(t, "/admin/settings")
+	if !strings.Contains(settings, `name="sync_remote_token"`) ||
+		!strings.Contains(settings, `data-no-autofill`) {
+		t.Fatalf("settings page sync fields lack autofill guard")
+	}
+
+	// backup page: the pull button is a plain form with an action
+	// attribute (rewritable by nginx sub_filter), not JS-built
+	_, backup := site.get(t, "/admin/backup")
+	if !strings.Contains(backup, `action="/admin/backup/pull"`) {
+		t.Fatalf("backup page pull form missing static action")
+	}
+	if strings.Contains(backup, `f.action`) || strings.Contains(backup, `createElement("form")`) {
+		t.Fatalf("backup page still builds the pull form from JavaScript")
+	}
+}

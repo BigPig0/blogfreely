@@ -2,7 +2,7 @@
 {{template "adminbar" .}}
 <div class="admin-head"><h1>{{t "admin.site_settings"}}</h1></div>
 {{template "flash" .}}
-<form method="post" action="/admin/settings">
+<form method="post" action="/admin/settings" autocomplete="off">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <section class="panel">
   <div class="stack">
@@ -24,10 +24,10 @@
   <div class="stack">
     <h2>{{t "admin.remote_sync"}}</h2>
     <label>{{t "sync.remote_url"}}
-      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{index .Settings "sync_remote_url"}}">
+      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{index .Settings "sync_remote_url"}}" autocomplete="off" data-no-autofill>
     </label>
     <label>{{t "sync.remote_token"}}
-      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}">
+      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="new-password" data-no-autofill>
     </label>
     <p class="muted small">{{t "sync.hint"}}</p>
   </div>

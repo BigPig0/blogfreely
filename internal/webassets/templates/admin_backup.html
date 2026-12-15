@@ -31,19 +31,22 @@
 <section class="panel">
   <h2>{{t "sync.pull_title"}}</h2>
   <p class="muted small">{{t "sync.pull_hint"}}</p>
-  <div class="form-row"><button class="btn" type="button" id="sync-pull-btn" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.pull_now"}}</button></div>
+  <form method="post" action="/admin/backup/pull">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="form-row"><button class="btn" type="submit" id="sync-pull-btn" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.pull_now"}}</button></div>
+  </form>
 </section>
 <section class="panel">
   <h2>{{t "sync.push_title"}}</h2>
   <p class="muted small">{{t "sync.push_hint"}}</p>
-  <form method="post" action="/admin/backup/push" id="sync-push-form">
+  <form method="post" action="/admin/backup/push" id="sync-push-form" autocomplete="off">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="stack">
     <label>{{t "sync.remote_url"}}
-      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}">
+      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
     </label>
     <label>{{t "sync.remote_token"}}
-      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}">
+      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="new-password" data-no-autofill>
     </label>
     <p class="muted small">{{t "sync.push_note"}}</p>
     <div class="form-row"><button class="btn" type="submit" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.push_now"}}</button></div>
@@ -84,12 +87,6 @@
   var out = document.getElementById("sync-status");
   var pull = document.getElementById("sync-pull-btn");
   if (!out) return;
-  pull && pull.addEventListener("click", function () {
-    var f = document.createElement("form");
-    f.method = "post"; f.action = "/admin/backup/pull";
-    var c = document.createElement("input"); c.type = "hidden"; c.name = "csrf"; c.value = {{.CSRF}};
-    f.appendChild(c); document.body.appendChild(f); f.submit();
-  });
   function refresh() {
     fetch(location.pathname.replace(/\/$/, "") + "/sync-status.json", {credentials: "same-origin"})
       .then(function (r) { return r.json(); })

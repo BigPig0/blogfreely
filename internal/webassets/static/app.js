@@ -42,4 +42,20 @@
       ta.style.height = Math.min(ta.scrollHeight, 320) + "px";
     });
   });
+
+  // Inputs marked data-no-autofill start readonly so browsers do not
+  // prefill saved credentials when the page loads. The first click or
+  // focus unlocks typing; only then does the password manager offer its
+  // saved entries, and a chosen entry is what actually fills the field.
+  document.querySelectorAll("input[data-no-autofill]").forEach(function (el) {
+    el.readOnly = true;
+    el.setAttribute("data-locked", "1");
+    var unlock = function () {
+      if (el.getAttribute("data-locked") !== "1") return;
+      el.removeAttribute("data-locked");
+      el.readOnly = false;
+    };
+    el.addEventListener("focus", unlock);
+    el.addEventListener("mousedown", unlock);
+  });
 })();
