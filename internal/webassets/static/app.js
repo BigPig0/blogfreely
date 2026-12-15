@@ -58,4 +58,15 @@
     el.addEventListener("focus", unlock);
     el.addEventListener("mousedown", unlock);
   });
+
+  // Reveal buttons for secret values (backup / restore keys).
+  document.querySelectorAll("[data-toggle-secret]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var scope = btn.closest("td") || btn.parentElement || document;
+      var code = scope.querySelector(".secret");
+      if (!code) return;
+      var full = code.getAttribute("data-secret") || "";
+      code.textContent = code.textContent === "••••••••" ? full : "••••••••";
+    });
+  });
 })();

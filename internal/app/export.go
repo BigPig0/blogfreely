@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"blogfreely/internal/model"
 	"blogfreely/internal/replica"
 )
 
@@ -38,15 +38,22 @@ const snapshotStageTTL = 10 * time.Minute
 
 var exportMu sync.Mutex // serializes snapshot staging
 
-func (a *App) exportAdmin(r *http.Request) (*model.User, error) {
-	u := a.apiUser(r)
-	if u == nil {
-		return nil, errors.New("authentication required")
+// exportAuth authorizes replica exports with the backup key configured on
+// the backup page: backup mode must be on and the bearer token must equal
+// the single backup key. This keeps pulling independent of user accounts.
+func (a *App) exportAuth(r *http.Request) (bool, error) {
+	if a.store.Setting("backup_mode", "0") != "1" {
+		return true, errors.New("backup mode is disabled")
 	}
-	if !u.IsAdmin() {
-		return nil, fmt.Errorf("administrator required")
+	key := a.store.Setting("sync_backup_token", "")
+	if key == "" {
+		return true, errors.New("backup mode is disabled")
 	}
-	return u, nil
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(key)) != 1 {
+		return false, errors.New("invalid backup key")
+	}
+	return true, nil
 }
 
 // stageSnapshotDir returns the directory where staged export snapshots live.
@@ -104,10 +111,15 @@ func (a *App) stagedSnapshot(ctx context.Context) (path, sha string, err error) 
 // SQLite snapshot of the live database. Range requests resume interrupted
 // transfers; the SHA-256 of the whole stream travels in X-Snapshot-SHA256.
 func (a *App) exportSnapshot(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.exportAdmin(r); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+	if ok, err := a.exportAuth(r); err != nil {
+		status := http.StatusUnauthorized
+		if ok {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
+	a.recordSync("备份", fmt.Sprintf("客户端 %s 下载了快照", a.clientIP(r)))
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	snapPath, sha, err := a.stagedSnapshot(ctx)
@@ -180,8 +192,12 @@ func mediaInventory(root string) ([]MediaFile, error) {
 // exportMediaInventory answers GET /api/v1/export/media-inventory with the
 // SHA-256 of every media file, so a replica only downloads what it lacks.
 func (a *App) exportMediaInventory(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.exportAdmin(r); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+	if ok, err := a.exportAuth(r); err != nil {
+		status := http.StatusUnauthorized
+		if ok {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	inv, err := mediaInventory(a.cfg.MediaDir())
@@ -195,8 +211,12 @@ func (a *App) exportMediaInventory(w http.ResponseWriter, r *http.Request) {
 // exportMediaFile answers GET /api/v1/export/media/file?path=REL with one
 // media file, range requests included. Path traversal is rejected.
 func (a *App) exportMediaFile(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.exportAdmin(r); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+	if ok, err := a.exportAuth(r); err != nil {
+		status := http.StatusUnauthorized
+		if ok {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	rel := r.URL.Query().Get("path")
@@ -238,8 +258,12 @@ func (a *App) exportMediaFile(w http.ResponseWriter, r *http.Request) {
 // media directory. Names are the paths below media/, so the replica can
 // unpack them without trusting anything outside that directory.
 func (a *App) exportMedia(w http.ResponseWriter, r *http.Request) {
-	if _, err := a.exportAdmin(r); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+	if ok, err := a.exportAuth(r); err != nil {
+		status := http.StatusUnauthorized
+		if ok {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	root := a.cfg.MediaDir()
@@ -304,4 +328,22 @@ func fileSHA256(path string) string {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// exportHistory answers GET /api/v1/export/history with the backup events of
+// this site, so the backup site can show both sides' history.
+func (a *App) exportHistory(w http.ResponseWriter, r *http.Request) {
+	if ok, err := a.exportAuth(r); err != nil {
+		status := http.StatusUnauthorized
+		if ok {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	entries := a.readHistory()
+	if len(entries) > 60 {
+		entries = entries[len(entries)-60:]
+	}
+	writeJSON(w, 200, map[string]any{"entries": entries})
 }

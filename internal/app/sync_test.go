@@ -31,7 +31,7 @@ func TestRestoreModeImportFlow(t *testing.T) {
 	csrf := site.csrfFrom(t, "/admin/backup")
 	resp, _ := site.postForm(t, "/admin/backup/restore-mode", url.Values{
 		"csrf":   {csrf},
-		"enable": {"1"},
+		"action": {"on"},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("enable restore mode status = %d", resp.StatusCode)
@@ -109,16 +109,16 @@ func TestRestoreModeImportFlow(t *testing.T) {
 // survives the database replacement.
 func TestBackupPullJobSwapsDatabase(t *testing.T) {
 	primary := newTestSite(t)
-	admin := primary.bootstrap(t)
+	primary.bootstrap(t)
 	primary.login(t)
 	if _, err := primary.store.DB.Exec(
 		`INSERT INTO settings (key, value) VALUES ('pull_test', 'v1')`); err != nil {
 		t.Fatal(err)
 	}
-	tokenHash := security.TokenHash("primtok")
-	if _, err := primary.store.DB.Exec(
-		`INSERT INTO api_tokens (token_hash, user_id, name, created_at) VALUES (?, ?, 'pull', ?)`,
-		tokenHash, admin.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if err := primary.store.SetSettings(map[string]string{
+		"backup_mode":       "1",
+		"sync_backup_token": "primtok",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -364,5 +364,72 @@ func TestLoginTargetStripsProxyBasePath(t *testing.T) {
 	}
 	if got := (&App{base: plain}).loginTarget(req2, "/admin"); got != "/admin" {
 		t.Fatalf("no prefix => %q", got)
+	}
+}
+
+// TestBackupModeKeyExportAuth covers the backup key lifecycle: exports are
+// closed until backup mode is enabled, the key authorizes exports, rotation
+// invalidates the old key, and disabling closes the endpoints again.
+func TestBackupModeKeyExportAuth(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	site.login(t)
+
+	export := func(bearer string) int {
+		req, err := http.NewRequest(http.MethodGet, site.server.URL+"/api/v1/export/snapshot", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	postMode := func(action string) {
+		csrf := site.csrfFrom(t, "/admin/backup")
+		resp, _ := site.postForm(t, "/admin/backup/backup-mode", url.Values{
+			"csrf":   {csrf},
+			"action": {action},
+		})
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("mode action %s status = %d", action, resp.StatusCode)
+		}
+	}
+
+	if got := export(""); got != http.StatusForbidden {
+		t.Fatalf("export before backup mode = %d, want 403", got)
+	}
+	postMode("on")
+	key := site.store.Setting("sync_backup_token", "")
+	if key == "" || site.store.Setting("backup_mode", "") != "1" {
+		t.Fatalf("backup mode did not generate a key")
+	}
+	if got := export(key); got != http.StatusOK {
+		t.Fatalf("export with key = %d, want 200", got)
+	}
+	if got := export("wrong"); got != http.StatusUnauthorized {
+		t.Fatalf("export with wrong key = %d, want 401", got)
+	}
+
+	postMode("refresh")
+	key2 := site.store.Setting("sync_backup_token", "")
+	if key2 == "" || key2 == key {
+		t.Fatalf("refresh did not rotate the key")
+	}
+	if got := export(key); got != http.StatusUnauthorized {
+		t.Fatalf("old key after refresh = %d, want 401", got)
+	}
+	if got := export(key2); got != http.StatusOK {
+		t.Fatalf("new key after refresh = %d, want 200", got)
+	}
+
+	postMode("off")
+	if got := export(key2); got != http.StatusForbidden {
+		t.Fatalf("export after disabling = %d, want 403", got)
 	}
 }

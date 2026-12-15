@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -132,12 +134,21 @@ func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
 		}
 		sha, size, media, err := remotepull.Fetch(ctx, o, a.log)
 		if err != nil {
+			a.recordSync("拉取", "失败："+err.Error())
 			a.finishSyncJob(false, "", err.Error())
 			return
 		}
+		if hist, herr := remotepull.History(ctx, o); herr == nil {
+			remote := make([]HistoryEntry, 0, len(hist))
+			for _, h := range hist {
+				remote = append(remote, HistoryEntry{Time: h.Time, Kind: "备份", Message: h.Message})
+			}
+			a.mergeHistory(remote)
+		}
 		if remotepull.AppliedSHA(a.cfg.DataDir) == sha {
-			a.finishSyncJob(true,
-				fmt.Sprintf("数据已是最新（%d 字节，媒体 %d 个文件已增量更新）", size, media), "")
+			msg := fmt.Sprintf("数据已是最新（%d 字节，媒体 %d 个文件已增量更新）", size, media)
+			a.recordSync("拉取", msg)
+			a.finishSyncJob(true, msg, "")
 			return
 		}
 		// The applied snapshot replaces the sessions table, which would
@@ -151,25 +162,37 @@ func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
 			}
 		}
 		if err := a.hotSwapSnapshot(o, sha); err != nil {
+			a.recordSync("拉取", "失败："+err.Error())
 			a.finishSyncJob(false, "", err.Error())
 			return
 		}
-		a.finishSyncJob(true,
-			fmt.Sprintf("已应用远端快照（%d 字节，媒体 %d 个文件已增量更新）", size, media), "")
+		msg := fmt.Sprintf("已应用远端快照（%d 字节，媒体 %d 个文件已增量更新）", size, media)
+		a.recordSync("拉取", msg)
+		a.finishSyncJob(true, msg, "")
 	})
 }
 
 // apiSyncPull answers POST /api/v1/sync/pull: an administrator API token
 // starts the same pull job as the admin page button, so scheduled tasks do
 // not need a browser session.
-func (a *App) apiSyncPull(w http.ResponseWriter, r *http.Request) {
-	u := a.apiUser(r)
-	if u == nil {
-		writeJSON(w, 401, map[string]string{"error": "authentication required"})
-		return
+// authorizedSyncTrigger allows the pull trigger for an administrator API
+// token or for the remote sync key stored in the settings (the backup key),
+// so scheduled tasks work on a fresh replica before any local token exists.
+func (a *App) authorizedSyncTrigger(r *http.Request) bool {
+	if u := a.apiUser(r); u != nil && u.IsAdmin() {
+		return true
 	}
-	if !u.IsAdmin() {
-		writeJSON(w, 403, map[string]string{"error": "administrator required"})
+	key := a.store.Setting("sync_remote_token", "")
+	if key == "" {
+		return false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	return token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(key)) == 1
+}
+
+func (a *App) apiSyncPull(w http.ResponseWriter, r *http.Request) {
+	if !a.authorizedSyncTrigger(r) {
+		writeJSON(w, 401, map[string]string{"error": "authentication required"})
 		return
 	}
 	if !a.startPullJob(nil, "") {
@@ -181,13 +204,8 @@ func (a *App) apiSyncPull(w http.ResponseWriter, r *http.Request) {
 
 // apiSyncStatus answers GET /api/v1/sync/status with the current job state.
 func (a *App) apiSyncStatus(w http.ResponseWriter, r *http.Request) {
-	u := a.apiUser(r)
-	if u == nil {
+	if !a.authorizedSyncTrigger(r) {
 		writeJSON(w, 401, map[string]string{"error": "authentication required"})
-		return
-	}
-	if !u.IsAdmin() {
-		writeJSON(w, 403, map[string]string{"error": "administrator required"})
 		return
 	}
 	a.jobMu.Lock()
@@ -331,12 +349,14 @@ func (a *App) adminSyncPush(w http.ResponseWriter, r *http.Request) {
 			MediaDir: a.cfg.MediaDir(),
 		}, a.log)
 		if err != nil {
+			a.recordSync("还原推送", "失败："+err.Error())
 			a.finishSyncJob(false, "", err.Error())
 			return
 		}
-		a.finishSyncJob(true, fmt.Sprintf(
-			"推送完成：快照 %v（跳过 %v），媒体文件 %d（跳过 %v）",
-			res.SnapshotPushed, res.SnapshotSkipped, res.MediaFiles, res.MediaSkipped), "")
+		msg := fmt.Sprintf("推送完成：快照 %v（跳过 %v），媒体文件 %d（跳过 %v）",
+			res.SnapshotPushed, res.SnapshotSkipped, res.MediaFiles, res.MediaSkipped)
+		a.recordSync("还原推送", msg)
+		a.finishSyncJob(true, msg, "")
 	}) {
 		http.Redirect(w, r, "/admin/backup?err=admin.sync_already_running", http.StatusSeeOther)
 		return
@@ -348,30 +368,58 @@ func (a *App) adminSyncPush(w http.ResponseWriter, r *http.Request) {
 // token: the backup site enters that token (with this site's address) to
 // push a restore. Applying a snapshot replaces this site's database, which
 // turns restore mode off again.
+// setModeKey applies an on/off/refresh action to a mode flag plus its
+// single key: on generates a key when none exists, refresh always rotates
+// it, off disables the mode and clears the key.
+func (a *App) setModeKey(modeKey, tokenKey, action string) error {
+	kv := map[string]string{}
+	switch action {
+	case "on", "refresh":
+		token := a.store.Setting(tokenKey, "")
+		if token == "" || action == "refresh" {
+			generated, err := security.RandomToken(24)
+			if err != nil {
+				return err
+			}
+			token = generated
+		}
+		kv[modeKey] = "1"
+		kv[tokenKey] = token
+	case "off":
+		kv[modeKey] = "0"
+		kv[tokenKey] = ""
+	default:
+		return errors.New("action must be on, off or refresh")
+	}
+	return a.store.SetSettings(kv)
+}
+
+// adminBackupMode toggles backup mode (this site may be pulled from) and
+// manages its single backup key.
+func (a *App) adminBackupMode(w http.ResponseWriter, r *http.Request) {
+	if a.requireAdmin(w, r) == nil {
+		return
+	}
+	if err := a.setModeKey("backup_mode", "sync_backup_token", r.FormValue("action")); err != nil {
+		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin/backup?ok=admin.saved", http.StatusSeeOther)
+}
+
+// adminRestoreMode toggles restore mode (this site may be restored by the
+// backup site) and manages its single restore key.
 func (a *App) adminRestoreMode(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
 	}
-	kv := map[string]string{}
-	if r.FormValue("enable") == "1" {
-		token, err := security.RandomToken(24)
-		if err != nil {
-			http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
-			return
-		}
-		kv["restore_mode"] = "1"
-		kv["sync_restore_token"] = token
-	} else {
-		kv["restore_mode"] = "0"
-		kv["sync_restore_token"] = ""
+	if err := a.setModeKey("restore_mode", "sync_restore_token", r.FormValue("action")); err != nil {
+		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
+		return
 	}
 	a.restoreMu.Lock()
 	a.restoreReceiver = nil // invalidate the cached receiver
 	a.restoreMu.Unlock()
-	if err := a.store.SetSettings(kv); err != nil {
-		http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
-		return
-	}
 	http.Redirect(w, r, "/admin/backup?ok=admin.saved", http.StatusSeeOther)
 }
 
@@ -413,7 +461,11 @@ func stagedSize(path string) int64 {
 // through the import API) into the running server's database. The server
 // holds the data lock, so the file is replaced in process.
 func (a *App) hotSwapFromImport(staged string) error {
-	return a.swapDatabaseFile(staged)
+	if err := a.swapDatabaseFile(staged); err != nil {
+		return err
+	}
+	a.recordSync("接收还原", "已接收备份站点推送的快照")
+	return nil
 }
 
 // importGate exposes the import API while restore mode is on. Requests are

@@ -29,6 +29,39 @@
   <p class="muted small">{{t "admin.backup_role_hint"}}</p>
 </section>
 <section class="panel">
+  <h2>{{t "sync.backup_mode_title"}}</h2>
+  {{if .Backup.BackupMode}}
+  <p><span class="bad">{{t "sync.backup_mode_on"}}</span></p>
+  <table class="table">
+    <tbody>
+      <tr><th>{{t "sync.backup_key"}}</th><td>
+        <code class="secret" data-secret="{{.Backup.BackupToken}}">••••••••</code>
+        <button class="btn btn-sm" type="button" data-toggle-secret>{{t "sync.reveal"}}</button>
+      </td></tr>
+    </tbody>
+  </table>
+  <div class="form-row">
+    <form method="post" action="/admin/backup/backup-mode">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="action" value="refresh">
+      <button class="btn btn-sm" type="submit">{{t "sync.refresh_key"}}</button>
+    </form>
+    <form method="post" action="/admin/backup/backup-mode">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="action" value="off">
+      <button class="btn btn-sm" type="submit">{{t "sync.backup_mode_disable"}}</button>
+    </form>
+  </div>
+  {{else}}
+  <p class="muted">{{t "sync.backup_mode_hint"}}</p>
+  <form method="post" action="/admin/backup/backup-mode">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="on">
+    <div class="form-row"><button class="btn" type="submit">{{t "sync.backup_mode_enable"}}</button></div>
+  </form>
+  {{end}}
+</section>
+<section class="panel">
   <h2>{{t "sync.pull_title"}}</h2>
   <p class="muted small">{{t "sync.pull_hint"}}</p>
   <form method="post" action="/admin/backup/pull" autocomplete="off">
@@ -67,23 +100,49 @@
   <p><span class="bad">{{t "sync.receive_on"}}</span></p>
   <table class="table">
     <tbody>
-      <tr><th>{{t "sync.receive_token"}}</th><td><code>{{.Backup.RestoreToken}}</code></td></tr>
+      <tr><th>{{t "sync.receive_token"}}</th><td>
+        <code class="secret" data-secret="{{.Backup.RestoreToken}}">••••••••</code>
+        <button class="btn btn-sm" type="button" data-toggle-secret>{{t "sync.reveal"}}</button>
+      </td></tr>
       <tr><th>{{t "sync.receive_staged_snapshot"}}</th><td>{{formatBytes .Backup.StagedSnapshot}}</td></tr>
       <tr><th>{{t "sync.receive_staged_media"}}</th><td>{{formatBytes .Backup.StagedMedia}}</td></tr>
     </tbody>
   </table>
-  <form method="post" action="/admin/backup/restore-mode">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="enable" value="0">
-  <div class="form-row"><button class="btn" type="submit">{{t "sync.receive_disable"}}</button></div>
-  </form>
+  <div class="form-row">
+    <form method="post" action="/admin/backup/restore-mode">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="action" value="refresh">
+      <button class="btn btn-sm" type="submit">{{t "sync.refresh_key"}}</button>
+    </form>
+    <form method="post" action="/admin/backup/restore-mode">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="action" value="off">
+      <button class="btn btn-sm" type="submit">{{t "sync.receive_disable"}}</button>
+    </form>
+  </div>
   {{else}}
   <p class="muted">{{t "sync.receive_hint"}}</p>
   <form method="post" action="/admin/backup/restore-mode">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="enable" value="1">
-  <div class="form-row"><button class="btn" type="submit">{{t "sync.receive_enable"}}</button></div>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="on">
+    <div class="form-row"><button class="btn" type="submit">{{t "sync.receive_enable"}}</button></div>
   </form>
+  {{end}}
+</section>
+<section class="panel">
+  <h2>{{t "sync.history_title"}}</h2>
+  {{if .Backup.History}}
+  <table class="table">
+    <thead><tr><th>{{t "sync.history_time"}}</th><th>{{t "sync.history_kind"}}</th><th>{{t "sync.history_detail"}}</th></tr></thead>
+    <tbody>
+      {{range .Backup.History}}
+      <tr><td>{{formatTime .Time}}</td><td>{{.Kind}}</td><td>{{.Message}}</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+  <p class="muted small">{{t "sync.history_note"}}</p>
+  {{else}}
+  <p class="muted small">{{t "sync.history_empty"}}</p>
   {{end}}
 </section>
 <section class="panel">

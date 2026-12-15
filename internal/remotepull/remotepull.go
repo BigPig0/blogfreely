@@ -527,6 +527,42 @@ func downloadMediaFile(ctx context.Context, client *http.Client, base, token, me
 	return fmt.Errorf("after %d attempts: %w", downloadAttempts, lastErr)
 }
 
+// HistoryEntry mirrors one backup event from the remote site.
+type HistoryEntry struct {
+	Time    time.Time `json:"time"`
+	Kind    string    `json:"kind"`
+	Message string    `json:"message"`
+}
+
+// History fetches the remote site's backup history so the local page can
+// show both servers' activity.
+func History(ctx context.Context, o Options) ([]HistoryEntry, error) {
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimRight(o.BaseURL, "/")+"/api/v1/export/history", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+o.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %s", resp.Status)
+	}
+	var payload struct {
+		Entries []HistoryEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	return payload.Entries, nil
+}
+
 func statePath(dataDir string) string { return filepath.Join(dataDir, "pull-state.json") }
 
 func readState(dataDir string) (pullState, error) {

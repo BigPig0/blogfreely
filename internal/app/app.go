@@ -210,6 +210,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/backup/pull", a.adminSyncPull)
 	mux.HandleFunc("POST /admin/backup/push", a.adminSyncPush)
 	mux.HandleFunc("POST /admin/backup/restore-mode", a.adminRestoreMode)
+	mux.HandleFunc("POST /admin/backup/backup-mode", a.adminBackupMode)
 	mux.HandleFunc("GET /admin/backup/sync-status.json", a.adminSyncStatus)
 	mux.HandleFunc("GET /admin/settings", a.adminSettings)
 	mux.HandleFunc("POST /admin/settings", a.adminSettingsSave)
@@ -261,6 +262,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/export/media", a.exportMedia)
 	mux.HandleFunc("GET /api/v1/export/media-inventory", a.exportMediaInventory)
 	mux.HandleFunc("GET /api/v1/export/media/file", a.exportMediaFile)
+	mux.HandleFunc("GET /api/v1/export/history", a.exportHistory)
 
 	// Scheduled pull trigger (administrator API token).
 	mux.HandleFunc("POST /api/v1/sync/pull", a.apiSyncPull)

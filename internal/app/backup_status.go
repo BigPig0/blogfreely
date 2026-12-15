@@ -37,8 +37,11 @@ type BackupView struct {
 	SyncRemoteURL  string
 	HasSyncToken   bool
 	Job            SyncJob
+	BackupMode     bool
+	BackupToken    string
 	RestoreMode    bool
 	RestoreToken   string
+	History        []HistoryEntry
 	StagedSnapshot int64
 	StagedMedia    int64
 	AppliedSHA     string
@@ -86,8 +89,11 @@ func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	view.SyncRemoteURL = a.store.Setting("sync_remote_url", "")
 	view.HasSyncToken = a.store.Setting("sync_remote_token", "") != ""
+	view.BackupMode = a.store.Setting("backup_mode", "0") == "1"
+	view.BackupToken = a.store.Setting("sync_backup_token", "")
 	view.RestoreMode = a.store.Setting("restore_mode", "0") == "1"
 	view.RestoreToken = a.store.Setting("sync_restore_token", "")
+	view.History = a.recentHistory()
 	view.StagedSnapshot = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "snapshot.part"))
 	view.StagedMedia = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "media.part"))
 	view.AppliedSHA = remotepull.AppliedSHA(a.cfg.DataDir)
