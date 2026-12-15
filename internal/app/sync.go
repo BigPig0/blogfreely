@@ -75,6 +75,25 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
 	}
+	// The pull form carries the same remote url + token pair as the push
+	// form: the url replaces the stored one, a blank token keeps it.
+	kv := map[string]string{}
+	if url := strings.TrimSpace(r.FormValue("sync_remote_url")); url != "" {
+		kv["sync_remote_url"] = url
+	}
+	if token := strings.TrimSpace(r.FormValue("sync_remote_token")); token != "" {
+		kv["sync_remote_token"] = token
+	}
+	if len(kv) > 0 {
+		if err := a.store.SetSettings(kv); err != nil {
+			http.Redirect(w, r, "/admin/backup?err=error.server", http.StatusSeeOther)
+			return
+		}
+	}
+	if url, token := a.syncRemote(); strings.TrimSpace(url) == "" || strings.TrimSpace(token) == "" {
+		http.Redirect(w, r, "/admin/backup?err=admin.sync_missing_target", http.StatusSeeOther)
+		return
+	}
 	var keep *model.Session
 	var keepUsername string
 	if sess := currentSession(r); sess != nil && sess.TokenHash != "" {

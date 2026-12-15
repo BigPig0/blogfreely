@@ -903,12 +903,6 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 		}
 		kv[key] = strconv.Itoa(n)
 	}
-	// Remote replica pull. The URL is stored as submitted; the token is only
-	// overwritten when a new value is entered so blank fields never wipe it.
-	kv["sync_remote_url"] = strings.TrimSpace(r.FormValue("sync_remote_url"))
-	if token := strings.TrimSpace(r.FormValue("sync_remote_token")); token != "" {
-		kv["sync_remote_token"] = token
-	}
 	if err := a.store.SetSettings(kv); err != nil {
 		http.Redirect(w, r, "/admin/settings?err=error.server", http.StatusSeeOther)
 		return

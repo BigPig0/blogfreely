@@ -42,6 +42,7 @@ type BackupView struct {
 	StagedSnapshot int64
 	StagedMedia    int64
 	AppliedSHA     string
+	PulledAt       time.Time
 }
 
 type replicaState struct {
@@ -90,6 +91,18 @@ func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
 	view.StagedSnapshot = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "snapshot.part"))
 	view.StagedMedia = stagedSize(filepath.Join(a.cfg.DataDir, "sync-staging", "media.part"))
 	view.AppliedSHA = remotepull.AppliedSHA(a.cfg.DataDir)
+	if data, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "pull-state.json")); err == nil {
+		var ps struct {
+			AppliedSHA string    `json:"applied_sha256"`
+			AppliedAt  time.Time `json:"applied_at"`
+		}
+		if json.Unmarshal(data, &ps) == nil {
+			if ps.AppliedSHA != "" {
+				view.AppliedSHA = ps.AppliedSHA
+			}
+			view.PulledAt = ps.AppliedAt
+		}
+	}
 
 	a.jobMu.Lock()
 	view.Job = a.syncJob

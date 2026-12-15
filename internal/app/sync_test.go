@@ -124,17 +124,18 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 	site := newTestSite(t)
 	site.bootstrap(t)
 	site.login(t)
-	if err := site.store.SetSettings(map[string]string{
-		"sync_remote_url":   primary.server.URL,
-		"sync_remote_token": "primtok",
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	csrf := site.csrfFrom(t, "/admin/backup")
-	resp, _ := site.postForm(t, "/admin/backup/pull", url.Values{"csrf": {csrf}})
+	resp, _ := site.postForm(t, "/admin/backup/pull", url.Values{
+		"csrf":              {csrf},
+		"sync_remote_url":   {primary.server.URL},
+		"sync_remote_token": {"primtok"},
+	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("start pull status = %d", resp.StatusCode)
+	}
+	if got := site.store.Setting("sync_remote_token", ""); got != "primtok" {
+		t.Fatalf("pull form did not save the remote token: %q", got)
 	}
 
 	deadline := time.Now().Add(15 * time.Second)
@@ -301,18 +302,26 @@ func TestFormsBehindSubpathProxy(t *testing.T) {
 	site.bootstrap(t)
 	site.login(t)
 
-	// settings page: remote sync fields must not be prefilled by the browser
+	// settings page no longer carries the remote sync fields
 	_, settings := site.get(t, "/admin/settings")
-	if !strings.Contains(settings, `name="sync_remote_token"`) ||
-		!strings.Contains(settings, `data-no-autofill`) {
-		t.Fatalf("settings page sync fields lack autofill guard")
+	if strings.Contains(settings, `name="sync_remote_token"`) {
+		t.Fatalf("settings page should not contain remote sync fields")
 	}
 
-	// backup page: the pull button is a plain form with an action
-	// attribute (rewritable by nginx sub_filter), not JS-built
+	// backup page: pull and push are both plain forms with action
+	// attributes (rewritable by nginx sub_filter), the token inputs are
+	// plain text fields (no password manager popup) with the autofill guard
 	_, backup := site.get(t, "/admin/backup")
-	if !strings.Contains(backup, `action="/admin/backup/pull"`) {
-		t.Fatalf("backup page pull form missing static action")
+	for _, want := range []string{
+		`action="/admin/backup/pull"`, `action="/admin/backup/push"`,
+		`type="text" name="sync_remote_token"`, `data-no-autofill`,
+	} {
+		if !strings.Contains(backup, want) {
+			t.Fatalf("backup page missing %s", want)
+		}
+	}
+	if strings.Contains(backup, `type="password" name="sync_remote_token"`) {
+		t.Fatalf("backup page token input must not be a password field")
 	}
 	if strings.Contains(backup, `f.action`) || strings.Contains(backup, `createElement("form")`) {
 		t.Fatalf("backup page still builds the pull form from JavaScript")

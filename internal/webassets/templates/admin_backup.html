@@ -31,9 +31,17 @@
 <section class="panel">
   <h2>{{t "sync.pull_title"}}</h2>
   <p class="muted small">{{t "sync.pull_hint"}}</p>
-  <form method="post" action="/admin/backup/pull">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <form method="post" action="/admin/backup/pull" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="stack">
+    <label>{{t "sync.remote_url"}}
+      <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
+    </label>
+    <label>{{t "sync.remote_token"}}
+      <input type="text" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="off" data-no-autofill>
+    </label>
     <div class="form-row"><button class="btn" type="submit" id="sync-pull-btn" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.pull_now"}}</button></div>
+  </div>
   </form>
 </section>
 <section class="panel">
@@ -46,7 +54,7 @@
       <input type="url" name="sync_remote_url" placeholder="https://blog.example.com" value="{{.Backup.SyncRemoteURL}}" autocomplete="off" data-no-autofill>
     </label>
     <label>{{t "sync.remote_token"}}
-      <input type="password" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="new-password" data-no-autofill>
+      <input type="text" name="sync_remote_token" value="" placeholder="{{t "sync.token_keep"}}" autocomplete="off" data-no-autofill>
     </label>
     <p class="muted small">{{t "sync.push_note"}}</p>
     <div class="form-row"><button class="btn" type="submit" {{if .Backup.Job.Running}}disabled{{end}}>{{t "sync.push_now"}}</button></div>
@@ -80,7 +88,12 @@
 </section>
 <section class="panel">
   <h2>{{t "sync.status_title"}}</h2>
-  <p id="sync-status" class="muted small">{{t "sync.status_idle"}}</p>
+  <p id="sync-status" class="muted small">{{if .Backup.Job.Running}}{{t "sync.status_running"}} ({{.Backup.Job.Kind}}){{else if .Backup.Job.Done}}{{if .Backup.Job.OK}}{{t "sync.status_done"}}: {{.Backup.Job.Summary}}{{else}}{{t "sync.status_failed"}}: {{.Backup.Job.Error}}{{end}}{{else}}{{t "sync.status_idle"}}{{end}}</p>
+  <table class="table">
+    <tbody>
+      <tr><th>{{t "sync.last_applied"}}</th><td>{{if .Backup.AppliedSHA}}<code>{{printf "%.12s" .Backup.AppliedSHA}}</code>{{if not .Backup.PulledAt.IsZero}}（{{formatTime .Backup.PulledAt}}）{{end}}{{else}}—{{end}}</td></tr>
+    </tbody>
+  </table>
 </section>
 <script nonce="{{.Nonce}}">
 (function () {
