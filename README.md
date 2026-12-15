@@ -216,6 +216,31 @@ WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_
 命令行 `pull`、`sync-push`、`sync-receive` 仍保留，用于脚本化场景（如定时器）
 或 `serve` 停止时的维护窗口；它们与上述后台操作使用同一协议。
 
+## MCP 服务
+
+站点在 `/mcp` 提供 Model Context Protocol 服务（Streamable HTTP，JSON-RPC 2.0，
+无状态），供 AI Agent 调用发布文章与评论。鉴权使用用户在「个人资料 → API 令牌」
+创建的令牌，请求头 `Authorization: Bearer <令牌>`；权限与账号一致（只能操作
+自己的博客/文章；评论按站点审核策略进入待审）。
+
+工具：`list_blogs`、`list_posts`、`get_post`、`create_post`（Markdown，默认发布，
+可传 `status: "draft"`）、`update_post`、`delete_post`、`create_comment`
+（`blog` + `slug` + `content`，可带 `parent_id` 回复）、`list_comments`。
+
+Agent 配置示例（支持 HTTP MCP 的客户端）：
+
+```json
+{
+  "mcpServers": {
+    "blogfreely": {
+      "type": "http",
+      "url": "https://blog.botxy.top/mcp",
+      "headers": { "Authorization": "Bearer <API 令牌>" }
+    }
+  }
+}
+```
+
 ## 第三方
 
 * go-sqlite3：SQLite 驱动（CGO，构建标签 `libsqlite3`）。https://github.com/mattn/go-sqlite3

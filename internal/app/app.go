@@ -258,6 +258,12 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/collections/{alias}/posts", a.apiCollectionPosts)
 	mux.HandleFunc("POST /api/collections/{alias}/posts", a.apiCollectionPostCreate)
 
+	// MCP (Model Context Protocol) service for AI agents, authenticated with
+	// a user's API token (Authorization: Bearer).
+	mux.HandleFunc("POST /mcp", a.mcpPost)
+	mux.HandleFunc("GET /mcp", a.mcpMethodNotAllowed)
+	mux.HandleFunc("DELETE /mcp", a.mcpMethodNotAllowed)
+
 	// Replica export. Administrators only; a replica pulls its daily copy
 	// from here instead of requiring object storage access. Range requests
 	// are supported so interrupted transfers resume.

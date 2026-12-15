@@ -189,7 +189,7 @@ func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 		}
 		// ActivityPub uses HTTP Signatures, and token-authenticated API calls
 		// do not rely on cookies.
-		if federationRequestPath(r.URL.Path) ||
+		if federationRequestPath(r.URL.Path) || r.URL.Path == "/mcp" ||
 			(strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Authorization") != "") {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
