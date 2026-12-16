@@ -2,6 +2,9 @@ package app
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -187,6 +190,7 @@ func (a *App) parseTemplates() error {
 			"urlquery":  url.QueryEscape,
 			"hasPrefix": strings.HasPrefix,
 			"join":      strings.Join,
+			"asset":     webassets.URL,
 			"formatBytes": func(n int64) string {
 				if n < 1024 {
 					return fmt.Sprintf("%d B", n)
@@ -300,7 +304,7 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	if !validThemeName(theme) {
 		theme = "default"
 	}
-	p.ThemeCSS = "/themes/" + theme + ".css"
+	p.ThemeCSS = webassets.URL("/themes/" + theme + ".css")
 	if p.Blog != nil {
 		if css, ok := sanitizeCustomCSS(p.Blog.CustomCSS); ok {
 			p.CustomCSS = template.CSS(css)
@@ -328,10 +332,81 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	body := buf.Bytes()
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	// The JSON-LD block is inline, so it is authorised by a hash of its own
+	// content instead of a per-request nonce. That keeps public pages
+	// byte-identical for every anonymous visitor.
+	if p.StructuredData != "" {
+		h.Set("Content-Security-Policy", cspHeader(p.Nonce, scriptHash(p.StructuredData)))
+	}
+	if a.cacheablePage(r, name, p, status, body) {
+		h.Set("Cache-Control", publicPageCacheControl)
+		h.Set("Vary", "Cookie")
+		h.Set("ETag", contentETag(body))
+	} else if h.Get("Cache-Control") == "" {
+		// Signed-in views, forms, errors and admin pages must never be reused.
+		h.Set("Cache-Control", "no-store")
+	}
 	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(body)
+}
+
+// cacheablePage reports whether a rendered page may be shared between all
+// anonymous visitors. The checks are deliberately conservative: anything that
+// could differ per visitor opts out.
+func (a *App) cacheablePage(r *http.Request, name string, p *Page, status int, body []byte) bool {
+	if status != http.StatusOK {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if p.User != nil || p.IsAdmin {
+		return false
+	}
+	if isAdminPath(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/me") {
+		return false
+	}
+	// Flash messages come from query parameters; they are cheap to render.
+	if p.Flash != "" {
+		return false
+	}
+	if !cacheableTemplate[name] {
+		return false
+	}
+	// A guest comment form embeds the visitor's token, which must not be
+	// handed to anybody else.
+	if p.CSRF != "" && bytes.Contains(body, []byte(p.CSRF)) {
+		return false
+	}
+	return true
+}
+
+// cacheableTemplate lists the templates whose output depends only on public
+// content, the language and the URL.
+var cacheableTemplate = map[string]bool{
+	"home":        true,
+	"blog":        true,
+	"post":        true,
+	"tag":         true,
+	"archive":     true,
+	"search":      true,
+	"blog_search": true,
+}
+
+// scriptHash returns a CSP source expression authorising the given inline
+// script body.
+func scriptHash(script template.JS) string {
+	sum := sha256.Sum256([]byte(script))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}
+
+// contentETag derives a strong validator from the rendered bytes.
+func contentETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:10]) + `"`
 }
 
 func (a *App) renderError(w http.ResponseWriter, r *http.Request, status int, key string) {
@@ -430,7 +505,18 @@ func staticHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(sub))
 	stripped := http.StripPrefix("/static/", fileServer)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		name := "static/" + strings.TrimPrefix(r.URL.Path, "/static/")
+		hash := webassets.Hash(name)
+		if hash != "" {
+			w.Header().Set("ETag", `"`+hash+`"`)
+		}
+		// A URL carrying the current hash can be cached forever; the bare
+		// path stays short-lived so a stale link still refreshes.
+		if hash != "" && r.URL.Query().Get("v") == hash {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
 		stripped.ServeHTTP(w, r)
 	})
 }

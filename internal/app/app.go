@@ -28,6 +28,7 @@ import (
 	"blogfreely/internal/remotepush"
 	"blogfreely/internal/security"
 	"blogfreely/internal/store"
+	"blogfreely/internal/webassets"
 )
 
 const (
@@ -49,6 +50,7 @@ type App struct {
 	secret  []byte
 	limits  *security.RateLimiter
 	tmpl    map[string]*template.Template
+	pages   *pageCache
 	ctx     context.Context
 	cancel  context.CancelFunc
 	sendMu  sync.Mutex
@@ -94,6 +96,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) (*App, error) 
 		base:    base,
 		host:    base.Host,
 		limits:  security.NewRateLimiter(),
+		pages:   newPageCache(),
 		fetcher: federation.NewFetcher("blogfreely/1.0 (+" + cfg.BaseURL + ")"),
 		client:  federation.NewSafeClient(),
 	}
@@ -128,6 +131,9 @@ func (a *App) Handler() http.Handler {
 	a.routes(mux)
 	var h http.Handler = mux
 	h = a.csrfMiddleware(h)
+	// The page cache sits outside the CSRF middleware: a cached response must
+	// not carry (or need) a per-visitor token.
+	h = a.pageCacheMiddleware(h)
 	h = a.adminGate(h)
 	h = a.langMiddleware(h)
 	h = a.sessionMiddleware(h)
@@ -546,8 +552,20 @@ func (a *App) themeCSS(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	hash := webassets.Hash("themes/" + name + ".css")
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	if hash != "" {
+		w.Header().Set("ETag", `"`+hash+`"`)
+	}
+	if hash != "" && r.URL.Query().Get("v") == hash {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+	if etagMatches(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Write(b)
 }
 

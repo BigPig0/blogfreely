@@ -71,30 +71,52 @@ func (a *App) securityHeaders(next http.Handler) http.Handler {
 			// tighter limits (for example uploads).
 			r.Body = http.MaxBytesReader(w, r.Body, 34<<20)
 		}
-		nonce, err := security.RandomToken(16)
-		if err != nil {
-			nonce = ""
-		}
-		scriptSrc := "script-src 'self'"
-		if nonce != "" {
-			scriptSrc += " 'nonce-" + nonce + "'"
-			r = r.WithContext(context.WithValue(r.Context(), ctxNonce, nonce))
+		nonce := ""
+		// Public pages and static assets are shared between visitors, so a
+		// per-response nonce would be useless there (their only inline script
+		// is authorised by hash instead) and would make the response
+		// uncacheable.
+		if needsNonce(r) {
+			if n, err := security.RandomToken(16); err == nil {
+				nonce = n
+				r = r.WithContext(context.WithValue(r.Context(), ctxNonce, nonce))
+			}
 		}
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		h.Set("Content-Security-Policy",
-			"default-src 'self'; "+scriptSrc+"; style-src 'self' 'unsafe-inline'; "+
-				"img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; "+
-				"media-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; "+
-				"frame-ancestors 'self'")
+		h.Set("Content-Security-Policy", cspHeader(nonce))
 		if a.cfg.IsHTTPS() {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// cspHeader builds the Content-Security-Policy. script-src accepts either a
+// nonce (per-response pages) or content hashes (shared pages).
+func cspHeader(nonce string, hashes ...string) string {
+	scriptSrc := "script-src 'self'"
+	if nonce != "" {
+		scriptSrc += " 'nonce-" + nonce + "'"
+	}
+	for _, h := range hashes {
+		if h != "" {
+			scriptSrc += " " + h
+		}
+	}
+	return "default-src 'self'; " + scriptSrc + "; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; " +
+		"media-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self'; " +
+		"frame-ancestors 'self'"
+}
+
+// needsNonce reports whether this response may contain an inline script that
+// is authorised by nonce. Only signed-in areas do.
+func needsNonce(r *http.Request) bool {
+	return !isAssetPath(r.URL.Path) && !isPublicPagePath(r.URL.Path)
 }
 
 func (a *App) sessionMiddleware(next http.Handler) http.Handler {
@@ -172,7 +194,7 @@ func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 			}
 		}
 		haveToken := token != ""
-		if !haveToken {
+		if !haveToken && a.issuesCSRFCookie(r) {
 			v, err := security.RandomToken(32)
 			if err != nil {
 				http.Error(w, "cannot create token", http.StatusInternalServerError)
@@ -219,6 +241,23 @@ func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// issuesCSRFCookie reports whether this request needs a fresh CSRF cookie.
+//
+// Public pages are rendered once and shared by every anonymous visitor, so a
+// per-visitor token there would both break caching and hand one visitor's
+// token to another. Static assets never submit a form at all. The only
+// anonymous form on a public page is the guest comment form, which keeps the
+// old behaviour so that it still works.
+func (a *App) issuesCSRFCookie(r *http.Request) bool {
+	if isAssetPath(r.URL.Path) {
+		return false
+	}
+	if !isPublicPagePath(r.URL.Path) {
+		return true
+	}
+	return a.store.BoolSetting("comments_guest", false)
 }
 
 // federationRequestPath reports whether path is authenticated by an HTTP

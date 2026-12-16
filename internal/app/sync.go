@@ -270,6 +270,9 @@ func (a *App) swapDatabaseFile(src string) error {
 	a.swapMu.Lock()
 	defer a.swapMu.Unlock()
 
+	// Every rendered page is now out of date.
+	a.flushPages()
+
 	previous := a.cfg.DBPath + ".pre-replica"
 	_ = os.Remove(previous)
 

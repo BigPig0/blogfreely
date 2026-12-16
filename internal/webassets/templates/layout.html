@@ -15,17 +15,17 @@
 {{if .Description}}<meta property="og:description" content="{{.Description}}"><meta name="twitter:description" content="{{.Description}}">{{end}}
 {{if .OGImage}}<meta property="og:image" content="{{.OGImage}}"><meta name="twitter:image" content="{{.OGImage}}">{{end}}
 {{if and .Post (eq .OGType "article")}}<meta property="article:published_time" content="{{.Post.PublishedAt}}">{{if .Post.UpdatedAt}}<meta property="article:modified_time" content="{{.Post.UpdatedAt}}">{{end}}{{if .Post.AuthorName}}<meta property="article:author" content="{{.Post.AuthorName}}">{{end}}{{end}}
-{{if .StructuredData}}<script type="application/ld+json" nonce="{{.Nonce}}">{{.StructuredData}}</script>{{end}}
-<link rel="stylesheet" href="/static/app.css">
-<link rel="stylesheet" href="{{.ThemeCSS}}">
+{{if .StructuredData}}<script type="application/ld+json">{{.StructuredData}}</script>{{end}}
+<link rel="stylesheet" href="{{asset "/static/app.css"}}">
+<link rel="stylesheet" href="{{asset .ThemeCSS}}">
 {{if .CustomCSS}}<style>{{.CustomCSS}}</style>{{end}}
 {{if .EditorAssets}}
-<link rel="stylesheet" href="/static/vendor/toastui/toastui-editor.min.css">
-<link rel="stylesheet" href="/static/vendor/toastui/toastui-editor-dark.min.css">
-<link rel="stylesheet" href="/static/vendor/toastui/editor-overrides.css">
-<script src="/static/vendor/toastui/toastui-editor.min.js" defer></script>
-{{if eq .Lang "zh-CN"}}<script src="/static/vendor/toastui/zh-cn.min.js" defer></script>{{end}}
-<script src="/static/editor.js" defer></script>
+<link rel="stylesheet" href="{{asset "/static/vendor/toastui/toastui-editor.min.css"}}">
+<link rel="stylesheet" href="{{asset "/static/vendor/toastui/toastui-editor-dark.min.css"}}">
+<link rel="stylesheet" href="{{asset "/static/vendor/toastui/editor-overrides.css"}}">
+<script src="{{asset "/static/vendor/toastui/toastui-editor.min.js"}}" defer></script>
+{{if eq .Lang "zh-CN"}}<script src="{{asset "/static/vendor/toastui/zh-cn.min.js"}}" defer></script>{{end}}
+<script src="{{asset "/static/editor.js"}}" defer></script>
 {{end}}
 <link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
@@ -77,7 +77,7 @@
     <span>Powered by Blogfreely</span>
   </div>
 </footer>
-<script src="/static/app.js" defer></script>
+<script src="{{asset "/static/app.js"}}" defer></script>
 </body>
 </html>
 {{end}}

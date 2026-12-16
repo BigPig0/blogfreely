@@ -43,6 +43,20 @@
 | `internal/i18n` | 编译内嵌的界面语言字典（zh-CN / en） |
 | `internal/webassets` | `go:embed` 内嵌模板、CSS/JS、主题与 Toast UI Editor |
 
+## 性能与缓存
+
+静态资源与页面走两套不同的策略，代理和 CDN 都不需要额外配置就能拿到正确行为。
+
+* **静态资源**：模板通过 `asset` 函数给 `/static/*.css|js` 与 `/themes/*.css` 追加内容哈希（`?v=…`）。带当前哈希的 URL 返回 `Cache-Control: public, max-age=31536000, immutable`，内容变化时 URL 随之变化；不带哈希的裸路径仍只缓存 1 小时，因此旧页面不会拿到过期文件。静态资源不再下发 `bf_csrf` Cookie。
+* **匿名公开页**：首页、博客页、文章页、归档、标签、搜索在内存中各保留一份渲染结果（默认 45 秒，最多 512 页），命中时不再查库、不再执行模板；任何写请求（发帖、评论、审核、改设置等）会立即清空这批缓存。
+* **响应头**：可共享的页面返回 `Cache-Control: public, max-age=60, s-maxage=300`、`Vary: Cookie` 和基于内容计算的 `ETag`；浏览器一分钟内重复打开不再请求，之后带 `If-None-Match` 重新验证，命中内存缓存时直接回 `304`（约 1 ms），CDN 则按 `s-maxage` 缓存 5 分钟。注意 Cloudflare 压缩 HTML 时会丢掉 ETag，因此浏览器侧的 `max-age` 是主要收益。
+* **登录态**：带会话的页面、`/admin`、`/me`、表单页和错误页一律 `no-store`，不进入共享缓存。公开页只有在整页不含访客 token 时才可缓存；开启游客评论后评论表单带 CSRF token，这类文章页会自动退回 `no-store`。
+* **CSP**：公开页的内联 JSON-LD 改用内容哈希（`'sha256-…'`）而不是每请求 nonce，这样同一 URL 对所有匿名访客字节一致；后台页面继续使用 nonce。
+
+在 1 vCPU / 1 GB 的机器上（8 并发、本机回环），首页与文章页从缓存前的约 300 rps / 22 ms 提升到约 1300 rps / 5 ms，已接近 nginx 直接发送同一份 HTML 的水平（约 1300–2200 rps / 3 ms）。
+
+要让 CDN 也缓存 HTML，需要一条 Cache Rule：命中公开路径时缓存，条件为请求不带 `bf_session` Cookie，缓存键包含 `bf_lang`（语言来自 Cookie）。反向代理侧不要重复添加 `Cache-Control`，否则两个值会合并成 `no-cache`，把浏览器缓存整体关掉。
+
 ## 编译
 
 要求：Go ≥ 1.27、GCC（`go-sqlite3` 需要 CGO）。

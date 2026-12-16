@@ -635,7 +635,7 @@ func TestPostPageHasSocialMetadata(t *testing.T) {
 		`<meta property="og:type" content="article">`,
 		`<meta property="og:url" content="http://example.test/`,
 		`<meta name="twitter:card" content="summary">`,
-		`<script type="application/ld+json" nonce="`,
+		`<script type="application/ld+json">`,
 		`"@type":"BlogPosting"`,
 		`"headline":"Hello \"world\""`,
 	} {
@@ -643,12 +643,17 @@ func TestPostPageHasSocialMetadata(t *testing.T) {
 			t.Errorf("post page does not contain %q", want)
 		}
 	}
+	// Anonymous pages are shared between visitors, so the inline JSON-LD is
+	// authorised by a hash of its content instead of a per-request nonce.
 	csp := resp.Header.Get("Content-Security-Policy")
-	if !strings.Contains(csp, "script-src 'self' 'nonce-") {
-		t.Fatalf("CSP does not allow the JSON-LD nonce: %q", csp)
+	if !strings.Contains(csp, "script-src 'self' 'sha256-") {
+		t.Fatalf("CSP does not allow the JSON-LD hash: %q", csp)
+	}
+	if strings.Contains(body, `nonce="`) {
+		t.Error("a shared page must not carry a per-request nonce")
 	}
 	if strings.Contains(body, "<script>") {
-		t.Error("an inline script without a nonce would be blocked by the CSP")
+		t.Error("an inline script without a hash would be blocked by the CSP")
 	}
 }
 
