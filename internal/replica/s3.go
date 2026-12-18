@@ -36,6 +36,7 @@ const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 type Object struct {
 	Key     string
 	Size    int64
+	ETag    string
 	ModTime time.Time
 }
 
@@ -477,6 +478,7 @@ type listBucketResult struct {
 	Contents []struct {
 		Key          string `xml:"Key"`
 		Size         int64  `xml:"Size"`
+		ETag         string `xml:"ETag"`
 		LastModified string `xml:"LastModified"`
 	} `xml:"Contents"`
 	IsTruncated           bool   `xml:"IsTruncated"`
@@ -512,7 +514,8 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 			if mod.IsZero() {
 				mod, _ = http.ParseTime(item.LastModified)
 			}
-			out = append(out, Object{Key: rel, Size: item.Size, ModTime: mod})
+			etag := strings.Trim(strings.TrimSpace(item.ETag), "\"")
+			out = append(out, Object{Key: rel, Size: item.Size, ETag: etag, ModTime: mod})
 		}
 		if !result.IsTruncated || result.NextContinuationToken == "" {
 			return out, nil

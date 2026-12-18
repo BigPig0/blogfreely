@@ -141,7 +141,7 @@ func TestWritesDropCachedPages(t *testing.T) {
 		t.Fatal("page was not cached before the write")
 	}
 
-	// A failed login is still a write: it must invalidate the rendered pages.
+	// A failed login must not let an anonymous client flush the cache.
 	form := url.Values{"login": {"nobody"}, "password": {"wrong"}}
 	csrfResp, csrfBody := getWith(t, client, site.server.URL+"/login", nil)
 	if csrfResp.StatusCode != http.StatusOK {
@@ -154,8 +154,14 @@ func TestWritesDropCachedPages(t *testing.T) {
 	}
 	post.Body.Close()
 
+	if resp, _ := getWith(t, client, path, nil); resp.Header.Get("X-Page-Cache") != "HIT" {
+		t.Fatalf("failed login flushed the page cache: %q", resp.Header.Get("X-Page-Cache"))
+	}
+
+	// A successful write invalidates the cached pages.
+	site.login(t)
 	if resp, _ := getWith(t, client, path, nil); resp.Header.Get("X-Page-Cache") != "MISS" {
-		t.Fatalf("write did not invalidate the page cache: %q", resp.Header.Get("X-Page-Cache"))
+		t.Fatalf("successful write did not invalidate the page cache: %q", resp.Header.Get("X-Page-Cache"))
 	}
 }
 

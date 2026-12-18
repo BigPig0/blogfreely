@@ -20,8 +20,8 @@ import (
 
 // TestRestoreModeImportFlow enables restore mode from the admin UI and
 // runs a push from a "backup site" against it: the snapshot replaces the
-// local database, restore mode turns off with the applied settings, and
-// the import API closes afterwards.
+// local database, the backup's content wins, and restore mode (kept in
+// sync-config.json) stays on until the administrator closes it.
 func TestRestoreModeImportFlow(t *testing.T) {
 	site := newTestSite(t)
 	site.bootstrap(t)
@@ -111,7 +111,7 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 	primary := newTestSite(t)
 	primary.bootstrap(t)
 	primary.login(t)
-	if _, err := primary.store.DB.Exec(
+	if _, err := primary.store.DB().Exec(
 		`INSERT INTO settings (key, value) VALUES ('pull_test', 'v1')`); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAPIPullTrigger(t *testing.T) {
 	site := newTestSite(t)
 	admin := site.bootstrap(t)
 	const token = "synctok"
-	if _, err := site.store.DB.Exec(
+	if _, err := site.store.DB().Exec(
 		`INSERT INTO api_tokens (token_hash, user_id, name, created_at) VALUES (?, ?, 'cron', ?)`,
 		security.TokenHash(token), admin.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)

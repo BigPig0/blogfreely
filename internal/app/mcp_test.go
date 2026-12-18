@@ -16,7 +16,7 @@ import (
 func apiTokenFor(t *testing.T, site *testSite, userID int64, name string) string {
 	t.Helper()
 	token := "mcp-test-" + name + "-token"
-	if _, err := site.store.DB.Exec(
+	if _, err := site.store.DB().Exec(
 		`INSERT INTO api_tokens (token_hash, user_id, name, created_at) VALUES (?, ?, ?, ?)`,
 		security.TokenHash(token), userID, name, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)

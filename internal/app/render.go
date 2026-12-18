@@ -148,6 +148,7 @@ func (a *App) parseTemplates() error {
 				return t.Format("2006")
 			},
 			"safeHTML": func(s string) template.HTML { return template.HTML(s) },
+			"tagSlug":  store.TagSlug,
 			"excerpt":  func(s string, n int) string { return excerptRunes(s, n) },
 			"add":      func(a, b int) int { return a + b },
 			"sub":      func(a, b int) int { return a - b },
@@ -341,7 +342,7 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	if p.StructuredData != "" {
 		h.Set("Content-Security-Policy", cspHeader(p.Nonce, scriptHash(p.StructuredData)))
 	}
-	if a.cacheablePage(r, name, p, status, body) {
+	if a.cacheablePage(r, name, p, status, body) && h.Get("Set-Cookie") == "" {
 		h.Set("Cache-Control", publicPageCacheControl)
 		h.Set("Vary", "Cookie")
 		h.Set("ETag", contentETag(body))
@@ -507,12 +508,16 @@ func staticHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := "static/" + strings.TrimPrefix(r.URL.Path, "/static/")
 		hash := webassets.Hash(name)
-		if hash != "" {
-			w.Header().Set("ETag", `"`+hash+`"`)
+		if hash == "" {
+			// Do not attach long-lived cache headers to 404 responses.
+			w.Header().Set("Cache-Control", "no-store")
+			stripped.ServeHTTP(w, r)
+			return
 		}
+		w.Header().Set("ETag", `"`+hash+`"`)
 		// A URL carrying the current hash can be cached forever; the bare
 		// path stays short-lived so a stale link still refreshes.
-		if hash != "" && r.URL.Query().Get("v") == hash {
+		if r.URL.Query().Get("v") == hash {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=3600")

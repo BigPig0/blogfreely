@@ -2,6 +2,7 @@ package replica
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -224,8 +225,9 @@ func (f *fakeS3) list(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>",
-			xmlEscape(key), len(data), now)
+		sum := md5.Sum(data)
+		fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>%d</Size><ETag>\"%s\"</ETag><LastModified>%s</LastModified></Contents>",
+			xmlEscape(key), len(data), hex.EncodeToString(sum[:]), now)
 	}
 	b.WriteString(`</ListBucketResult>`)
 	w.Header().Set("Content-Type", "application/xml")

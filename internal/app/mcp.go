@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -144,7 +145,7 @@ func (a *App) mcpPost(w http.ResponseWriter, r *http.Request) {
 		} else if !mcpKnownTool(params.Name) {
 			resp.Error = &mcpRPCError{Code: -32602, Message: "unknown tool: " + params.Name}
 		} else {
-			text, isErr := a.mcpCallTool(u, params.Name, params.Arguments)
+			text, isErr := a.mcpCallTool(u, r, params.Name, params.Arguments)
 			if isErr {
 				resp.Result = mcpToolError(text)
 			} else {
@@ -295,7 +296,16 @@ func mcpKnownTool(name string) bool {
 
 // mcpCallTool runs one tool as user u. It returns the text result and
 // whether the call failed at the tool level.
-func (a *App) mcpCallTool(u *model.User, name string, raw json.RawMessage) (string, bool) {
+func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.RawMessage) (string, bool) {
+	switch name {
+	case "create_post", "update_post", "delete_post", "create_comment":
+		if !a.limits.Allow("api-write:"+strconv.FormatInt(u.ID, 10), 60, time.Minute) {
+			return "rate limit exceeded", true
+		}
+	}
+	if name == "create_comment" && !a.limits.Allow("comment:"+a.clientIP(r), 5, 10*time.Minute) {
+		return "rate limit exceeded", true
+	}
 	var (
 		text string
 		err  error
@@ -483,6 +493,9 @@ func (a *App) mcpCreatePost(u *model.User, raw json.RawMessage) (string, error) 
 	slug := strings.TrimSpace(in.Slug)
 	if slug == "" {
 		slug = slugify(title)
+	}
+	if !validPostSlug(slug) {
+		return "", fmt.Errorf("slug may only contain lowercase letters, numbers and hyphens")
 	}
 	slug = a.uniqueSlug(blog.ID, slug, 0)
 	html, text := a.md.Render(in.Content)

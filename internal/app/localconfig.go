@@ -75,10 +75,7 @@ func (a *App) writeSyncConfigLocked(cfg localSyncConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(a.cfg.DataDir, 0o750); err != nil {
-		return err
-	}
-	return os.WriteFile(a.syncConfigPath(), data, 0o600)
+	return writeFileAtomic(a.syncConfigPath(), data, 0o600)
 }
 
 // writeSyncConfig replaces the stored configuration.
@@ -118,10 +115,10 @@ func (a *App) migrateLegacySyncConfig() {
 // cleanOpsSettings deletes operational keys that a legacy database or an
 // applied snapshot may still carry.
 func (a *App) cleanOpsSettings() {
-	if a.store == nil || a.store.DB == nil {
+	if a.store == nil || a.store.DB() == nil {
 		return
 	}
 	for _, key := range legacySyncKeys {
-		_, _ = a.store.DB.Exec(`DELETE FROM settings WHERE key = ?`, key)
+		_, _ = a.store.DB().Exec(`DELETE FROM settings WHERE key = ?`, key)
 	}
 }

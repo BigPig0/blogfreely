@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -490,4 +491,102 @@ func TestSelfRegistrationCounter(t *testing.T) {
 		t.Fatalf("future window = %d", again)
 	}
 	_ = self
+}
+
+func TestTagSlugCollisionKeepsBothTags(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "tagger")
+	b := testBlog(t, st, u.ID, "tagger")
+	p := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "one", Title: "One", Status: "published"}
+	if _, err := st.CreatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPostTags(p.ID, []string{"C++", "C#"}); err != nil {
+		t.Fatalf("SetPostTags: %v", err)
+	}
+	tags, err := st.TagsForPost(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 2 {
+		t.Fatalf("tags = %v, want both colliding tags", tags)
+	}
+	// A second post using the same tags must reuse the existing rows.
+	p2 := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "two", Title: "Two", Status: "published"}
+	if _, err := st.CreatePost(p2); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPostTags(p2.ID, []string{"C++", "C#"}); err != nil {
+		t.Fatalf("SetPostTags second post: %v", err)
+	}
+}
+
+func TestUpdatePostMovesBlog(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "mover")
+	b1 := testBlog(t, st, u.ID, "first")
+	b2 := testBlog(t, st, u.ID, "second")
+	p := &model.Post{BlogID: b1.ID, AuthorID: u.ID, Slug: "moved", Title: "Moved", Status: "published"}
+	if _, err := st.CreatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	p.BlogID = b2.ID
+	if err := st.UpdatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.PostByID(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BlogID != b2.ID || got.BlogAlias != "second" {
+		t.Fatalf("post stayed in blog %d (%s), want %d (second)", got.BlogID, got.BlogAlias, b2.ID)
+	}
+}
+
+func TestImportedCommentKeepsTimestamp(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "commenter")
+	b := testBlog(t, st, u.ID, "commenter")
+	p := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "post", Title: "Post", Status: "published"}
+	if _, err := st.CreatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	c := &model.Comment{PostID: p.ID, AuthorName: "Old", Content: "old comment", Status: "approved",
+		CreatedAt: "2020-01-02T03:04:05Z", UpdatedAt: "2020-01-02T03:04:05Z"}
+	if id, err := st.CreateComment(c); err != nil {
+		t.Fatal(err)
+	} else {
+		c.ID = id
+	}
+	var created string
+	if err := st.DB().QueryRow(`SELECT created_at FROM comments WHERE id=?`, c.ID).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created != "2020-01-02T03:04:05Z" {
+		t.Fatalf("created_at = %q, imported timestamp was overwritten", created)
+	}
+}
+
+func TestAllSubscribersNotTruncated(t *testing.T) {
+	st := newTestStore(t)
+	for i := 0; i < 25; i++ {
+		if _, err := st.DB().Exec(`INSERT INTO subscribers(email,name,token_hash,status,created_at)
+			VALUES(?,?,?,?,?)`, fmt.Sprintf("user%d@example.com", i), "User", fmt.Sprintf("hash-%d", i), "confirmed", "2026-01-01T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := st.ListSubscribers("", 0, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 20 {
+		t.Fatalf("paged list = %d, expected the pageArgs cap of 20", len(page))
+	}
+	all, err := st.AllSubscribers("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 25 {
+		t.Fatalf("all subscribers = %d, want 25", len(all))
+	}
 }

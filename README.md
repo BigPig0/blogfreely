@@ -16,7 +16,7 @@
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
 * 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音）、标签、置顶、定时发布（UTC）与修订历史（每篇保留 20 版，可一键恢复）
 * 评论：按博客独立开关，支持审核、回复与删除；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
-* 分享：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org BlogPosting JSON-LD（CSP nonce 放行）
+* 分享：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org BlogPosting JSON-LD（CSP 内容哈希放行）
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
@@ -48,7 +48,7 @@
 静态资源与页面走两套不同的策略，代理和 CDN 都不需要额外配置就能拿到正确行为。
 
 * **静态资源**：模板通过 `asset` 函数给 `/static/*.css|js` 与 `/themes/*.css` 追加内容哈希（`?v=…`）。带当前哈希的 URL 返回 `Cache-Control: public, max-age=31536000, immutable`，内容变化时 URL 随之变化；不带哈希的裸路径仍只缓存 1 小时，因此旧页面不会拿到过期文件。静态资源不再下发 `bf_csrf` Cookie。
-* **匿名公开页**：首页、博客页、文章页、归档、标签、搜索在内存中各保留一份渲染结果（默认 45 秒，最多 512 页），命中时不再查库、不再执行模板；任何写请求（发帖、评论、审核、改设置等）会立即清空这批缓存。
+* **匿名公开页**：首页、博客页、文章页、归档、标签、搜索在内存中各保留一份渲染结果（默认 2 分钟，最多 512 页，单页上限 1 MiB）。命中时不再查库、不再执行模板；同一页并发未命中时只渲染一次（singleflight）。成功的写请求（发帖、评论、审核、改设置等，HTTP 状态码 < 400）会立即清空这批缓存，失败登录或被拒绝的请求不会清缓存；清空之前开始、之后才完成的旧渲染不会回填。响应带 `Set-Cookie` 时自动降级为 `no-store`，绝不进入共享缓存。
 * **响应头**：可共享的页面返回 `Cache-Control: public, max-age=60, s-maxage=300`、`Vary: Cookie` 和基于内容计算的 `ETag`；浏览器一分钟内重复打开不再请求，之后带 `If-None-Match` 重新验证，命中内存缓存时直接回 `304`（约 1 ms），CDN 则按 `s-maxage` 缓存 5 分钟。注意 Cloudflare 压缩 HTML 时会丢掉 ETag，因此浏览器侧的 `max-age` 是主要收益。
 * **登录态**：带会话的页面、`/admin`、`/me`、表单页和错误页一律 `no-store`，不进入共享缓存。公开页只有在整页不含访客 token 时才可缓存；开启游客评论后评论表单带 CSRF token，这类文章页会自动退回 `no-store`。
 * **CSP**：公开页的内联 JSON-LD 改用内容哈希（`'sha256-…'`）而不是每请求 nonce，这样同一 URL 对所有匿名访客字节一致；后台页面继续使用 nonce。
@@ -154,7 +154,7 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 | `backup.poll_seconds` | `30` | 备节点检查 manifest 的间隔（秒） |
 | `backup.retention` | `24` | 保留的数据库快照数量 |
 | `backup.s3.endpoint` | AWS 默认 | 兼容 S3 的服务地址；非回环地址必须为 `https` |
-| `backup.s3.prefix` | 空 | 对象键前缀 |
+| `backup.s3.prefix` | `blogfreely` | 对象键前缀；配置为空时也回退为该值 |
 | `backup.s3.server_side_encryption` | 空 | 上传时请求的加密方式，如 `AES256`；留空使用桶默认设置 |
 | `backup.s3.allow_insecure` | `false` | 允许可信内网使用 `http://` 端点 |
 | `backup.s3.virtual_host` | `false` | 使用 `bucket.host` 而非 `host/bucket`，IP 端点不支持 |
@@ -212,11 +212,15 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 3. 到备份站点后台「备份与灾备」→ 填目标地址与还原令牌 → 点「开始还原推送」；
 4. 推送完成后，到公网站点关闭还原模式即可（账号随快照恢复，用外网账号登录）。
 
-**协议与可靠性**：主节点导出接口只对管理员 API Token 开放——
+**协议与可靠性**：主节点导出接口在开启「备份模式」后使用备份页显示的备份密钥
+鉴权（`Authorization: Bearer <备份密钥>`），与管理员账号无关——
 `GET /api/v1/export/snapshot`（一致性快照，`X-Snapshot-SHA256` 头校验，
-支持 Range）、`GET /api/v1/export/media-inventory`（逐文件 SHA-256 清单）、
-`GET /api/v1/export/media/file?path=…`（单文件，支持 Range）。导入接口
-（`/api/v1/import/{status,stage,commit,abort}`）仅在还原模式开启时可访问。
+支持 Range；快照按内容哈希落盘并原子发布，Range 续传期间不会变）、
+`GET /api/v1/export/media-inventory`（逐文件 SHA-256 清单）、
+`GET /api/v1/export/media/file?path=…`（单文件，支持 Range，拒绝路径穿越与符号链接）。
+导入接口（`/api/v1/import/{status,stage,commit,abort}`）仅在还原模式开启时可访问。
+命令行 `pull`、`sync-push` 优先读取数据目录下的 `sync-config.json`（后台页面保存的
+目标地址与令牌），缺失时才回退旧的数据库 settings。
 
 传输按 2 MiB 分块，接收端逐块落盘并回报偏移：中断后重试即从未完成的偏移继续
 （断点续传）。接收端在 `status` 报告自身数据库 SHA-256 与媒体清单：数据库一致
@@ -225,7 +229,8 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/c
 schema 版本），通过后在进程内原子替换数据库（先关库句柄让 WAL 归档，避免残留
 WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_remote_*` 同步设置与
 `restore_mode` 接收设置，不会随快照丢失。数据库按快照整体跳过、不做页级差量；
-需要页级增量意味着该上 WAL 级复制了。
+需要页级增量意味着该上 WAL 级复制了。推送方上传的是用 `VACUUM INTO` 从活库生成的
+临时一致性快照（包含仍在 WAL 中已提交的事务），不会直接上传 WAL 主文件。
 
 命令行 `pull`、`sync-push`、`sync-receive` 仍保留，用于脚本化场景（如定时器）
 或 `serve` 停止时的维护窗口；它们与上述后台操作使用同一协议。
@@ -408,6 +413,12 @@ go test -tags libsqlite3 -run TestPrimaryStandbyPromoteDrill -v ./internal/repli
 
 它覆盖主节点上传、备节点恢复并校验文章/评论/媒体/用户/设置/联邦密钥、`promote` 改写配置、新主节点继续写入、旧主节点回挂为备用、以及全新节点只凭最新快照重装恢复。真实切换前仍应在两台机器上按前面的阶段完整演练一次。
 
+S3 上传时为每个快照写入同名 `.sha256` sidecar，`manifest.json` 也记录完整 SHA-256；
+`restore -snapshot <key>` 会优先用 manifest（latest）或 sidecar 校验，兼容只有对象键中
+12 位哈希前缀的旧快照。对象清理（`retention`）会同时删除快照及其 `.sha256`。
+媒体同步按文件大小 + ETag（单段上传的 MD5）判断是否变化，同大小但内容不同的文件也会
+重新传输；本地删除的媒体会同步删除桶内对象，反向恢复时桶内不存在的本地文件也会被清理。
+
 ### Docker
 
 ```bash
@@ -420,4 +431,4 @@ docker run -d --name blogfreely -p 127.0.0.1:8080:8080 \
 
 ### 反向代理
 
-`deploy/nginx.conf` 是 Nginx 示例：TLS、`client_max_body_size`、`X-Real-IP`/`X-Forwarded-For`、媒体缓存。启用后把配置中的 `listen` 改为 `127.0.0.1:8080` 并设置 `behind_proxy: true`，同时用防火墙确保外部无法直连该端口。
+`deploy/nginx.conf` 是 Nginx 示例：TLS、`client_max_body_size`、`X-Real-IP`/`X-Forwarded-For`，并为导入/导出接口单独放宽了读写超时（大快照下载或慢速推送不会在 60 秒被代理截断）。应用自身已给 `/media/` 响应加上 `Cache-Control: public, max-age=2592000, immutable` 和沙箱 CSP，代理或 CDN 可以直接缓存而无需重复设置头；如自行配置 `proxy_cache`，请只在 `/media/` 与静态资源前缀启用。启用后把配置中的 `listen` 改为 `127.0.0.1:8080` 并设置 `behind_proxy: true`，同时用防火墙确保外部无法直连该端口。

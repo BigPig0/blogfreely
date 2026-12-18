@@ -15,13 +15,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"blogfreely/internal/db"
+	"blogfreely/internal/replica"
 )
 
 // Options describes one pull run. BaseURL is the remote site root and
@@ -53,8 +56,8 @@ func (o Options) validate() error {
 	if o.BaseURL == "" || o.Token == "" {
 		return errors.New("remote sync is not configured")
 	}
-	if !strings.HasPrefix(o.BaseURL, "http://") && !strings.HasPrefix(o.BaseURL, "https://") {
-		return errors.New("remote url must start with http:// or https://")
+	if err := validateRemoteURL(o.BaseURL); err != nil {
+		return err
 	}
 	return nil
 }
@@ -87,7 +90,9 @@ func Fetch(ctx context.Context, o Options, log *slog.Logger) (sha string, size i
 	if err := o.validate(); err != nil {
 		return "", 0, 0, err
 	}
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	base := strings.TrimRight(o.BaseURL, "/")
 
 	for _, dir := range []string{filepath.Dir(o.DBPath), o.MediaDir, o.DataDir} {
@@ -154,19 +159,9 @@ func ApplyStaged(o Options, sha string, log *slog.Logger) (changed bool, err err
 	if err := os.Remove(previous); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	if _, err := os.Stat(o.DBPath); err == nil {
-		if err := os.Rename(o.DBPath, previous); err != nil {
-			return false, err
-		}
-	}
-	applied := filepath.Join(filepath.Dir(snapPath), "applied.db")
-	if err := os.Rename(snapPath, applied); err != nil {
+	if err := replica.InstallDatabase(o.DBPath, snapPath); err != nil {
 		return false, err
 	}
-	if err := os.Rename(applied, o.DBPath); err != nil {
-		return false, err
-	}
-	// db.Verify opened the snapshot, leaving WAL companions behind.
 	_ = os.Remove(snapPath + "-wal")
 	_ = os.Remove(snapPath + "-shm")
 	if err := WriteAppliedState(o.DataDir, sha); err != nil {
@@ -351,11 +346,13 @@ func pullMediaIncremental(ctx context.Context, client *http.Client, base, token,
 // downloadMediaFile fetches a single media file with range resume, writing
 // to a partial sibling file and renaming on completion.
 func downloadMediaFileOnce(ctx context.Context, client *http.Client, base, token, mediaDir string, entry mediaEntry) error {
-	rel := filepath.FromSlash(entry.Path)
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(mediaDir, rel)), 0o750); err != nil {
+	dest, err := mediaDestination(mediaDir, entry.Path)
+	if err != nil {
 		return err
 	}
-	dest := filepath.Join(mediaDir, rel)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		return err
+	}
 	part := dest + ".part"
 
 	var offset int64
@@ -382,6 +379,9 @@ func downloadMediaFileOnce(ctx context.Context, client *http.Client, base, token
 		if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+	} else if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = os.Remove(part)
+		return errors.New("range reset: partial file was larger than remote object")
 	} else if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("status %s", resp.Status)
 	}
@@ -426,7 +426,33 @@ func downloadMediaFileOnce(ctx context.Context, client *http.Client, base, token
 
 // pathEscape encodes a slash-separated media path for a query parameter.
 func pathEscape(p string) string {
-	return strings.ReplaceAll(p, "/", "%2F")
+	return url.QueryEscape(p)
+}
+
+// mediaDestination joins a remote inventory path below mediaDir, rejecting
+// absolute paths, traversal components and anything that resolves outside
+// the media directory.
+func mediaDestination(mediaDir, rel string) (string, error) {
+	if rel == "" || strings.ContainsAny(rel, "\\\x00") || strings.HasPrefix(rel, "/") {
+		return "", fmt.Errorf("invalid media path %q", rel)
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid media path %q", rel)
+		}
+	}
+	root, err := filepath.Abs(mediaDir)
+	if err != nil {
+		return "", err
+	}
+	dest, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(dest, root+string(os.PathSeparator)) {
+		return "", fmt.Errorf("media path escapes directory: %q", rel)
+	}
+	return dest, nil
 }
 
 // headSnapshot asks the remote for the current snapshot SHA-256 without
@@ -462,6 +488,9 @@ func headSnapshot(ctx context.Context, client *http.Client, url, token string) (
 // mismatches handled elsewhere are not retried.
 func retryableDownloadErr(err error) bool {
 	msg := err.Error()
+	if strings.HasPrefix(msg, "range reset") {
+		return true
+	}
 	if strings.HasPrefix(msg, "status 4") && !strings.Contains(msg, "408") && !strings.Contains(msg, "429") {
 		return false
 	}
@@ -529,7 +558,9 @@ func downloadMediaFile(ctx context.Context, client *http.Client, base, token, me
 			return ctx.Err()
 		}
 		if strings.HasPrefix(err.Error(), "sha256 mismatch") {
-			_ = os.Remove(filepath.Join(mediaDir, filepath.FromSlash(entry.Path)) + ".part")
+			if dest, derr := mediaDestination(mediaDir, entry.Path); derr == nil {
+				_ = os.Remove(dest + ".part")
+			}
 		} else if !retryableDownloadErr(err) {
 			return err
 		}
@@ -563,5 +594,65 @@ func writeState(dataDir string, s pullState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(statePath(dataDir), b, 0o600)
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dataDir, ".pull-state.tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, statePath(dataDir)); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if d, err := os.Open(dataDir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// validateRemoteURL requires HTTPS except for loopback development targets:
+// pulls receive the full database and administrator token.
+func validateRemoteURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("remote url is invalid")
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return errors.New("remote url must use https (plain http is only allowed for loopback)")
+	default:
+		return errors.New("remote url must use https")
+	}
 }

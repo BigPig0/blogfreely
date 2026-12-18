@@ -150,7 +150,7 @@
     <p class="post-card-summary">{{if .Summary}}{{.Summary}}{{else}}{{excerpt .ContentText 150}}{{end}}</p>
     <div class="post-card-foot">
       <div class="tag-list">
-        {{range .Tags}}<a href="/{{$.BlogAlias}}/tag/{{.}}" class="tag">{{.}}</a>{{end}}
+        {{range .Tags}}<a href="/{{$.BlogAlias}}/tag/{{tagSlug .}}" class="tag">{{.}}</a>{{end}}
       </div>
       <a class="read-more" href="/{{.BlogAlias}}/{{.Slug}}">{{t "common.read_more"}} →</a>
     </div>

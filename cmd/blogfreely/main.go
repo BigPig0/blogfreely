@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -191,7 +192,7 @@ func cmdServe(args []string) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			engine.RunBackup(ctx, st.DB)
+			engine.RunBackup(ctx, st.DB())
 		}()
 	}
 
@@ -403,10 +404,33 @@ func cmdStandby(args []string) error {
 	return nil
 }
 
+type remoteSyncConfigFile struct {
+	RemoteURL   string `json:"remote_url"`
+	RemoteToken string `json:"remote_token"`
+}
+
+// readRemoteSyncConfig reads the remote target stored by the admin UI in
+// sync-config.json. Legacy installations may still keep it in settings.
+func readRemoteSyncConfig(dataDir string) (url, token string, err error) {
+	b, err := os.ReadFile(filepath.Join(dataDir, "sync-config.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	var c remoteSyncConfigFile
+	if err := json.Unmarshal(b, &c); err != nil {
+		return "", "", err
+	}
+	return c.RemoteURL, c.RemoteToken, nil
+}
+
 // cmdPull copies a full site (snapshot plus media) from a remote primary
 // over its export API. The remote site URL and API token live in the local
-// admin settings, so the schedule can be wired to cron or a timer while the
-// page-configured values govern what is fetched.
+// sync configuration (or legacy admin settings), so the schedule can be
+// wired to cron or a timer while the page-configured values govern what is
+// fetched.
 func cmdPull(args []string) error {
 	fs := flag.NewFlagSet("pull", flag.ExitOnError)
 	cfgPath := configPath(fs)
@@ -416,13 +440,24 @@ func cmdPull(args []string) error {
 		return err
 	}
 	log := logger()
-	database, err := db.Open(cfg.DBPath)
-	if err != nil {
-		return err
+	url, token, cfgErr := readRemoteSyncConfig(cfg.DataDir)
+	if cfgErr != nil {
+		log.Warn("could not read sync-config.json, falling back to settings", "err", cfgErr)
 	}
-	url := store.New(database).Setting("sync_remote_url", "")
-	token := store.New(database).Setting("sync_remote_token", "")
-	database.Close()
+	if url == "" || token == "" {
+		database, err := db.Open(cfg.DBPath)
+		if err != nil {
+			return err
+		}
+		st := store.New(database)
+		if url == "" {
+			url = st.Setting("sync_remote_url", "")
+		}
+		if token == "" {
+			token = st.Setting("sync_remote_token", "")
+		}
+		database.Close()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
@@ -460,14 +495,24 @@ func cmdSyncPush(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer database.Close()
+	fileURL, fileToken, cfgErr := readRemoteSyncConfig(cfg.DataDir)
+	if cfgErr != nil {
+		log.Warn("could not read sync-config.json, falling back to settings", "err", cfgErr)
+	}
 	st := store.New(database)
+	if *url == "" {
+		*url = fileURL
+	}
+	if *token == "" {
+		*token = fileToken
+	}
 	if *url == "" {
 		*url = st.Setting("sync_remote_url", "")
 	}
 	if *token == "" {
 		*token = st.Setting("sync_remote_token", "")
 	}
-	database.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
@@ -475,6 +520,7 @@ func cmdSyncPush(args []string) error {
 		BaseURL:  *url,
 		Token:    *token,
 		DBPath:   cfg.DBPath,
+		DB:       database,
 		MediaDir: cfg.MediaDir(),
 	}, log)
 	if err != nil {

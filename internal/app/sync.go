@@ -16,6 +16,7 @@ import (
 	"blogfreely/internal/model"
 	"blogfreely/internal/remotepull"
 	"blogfreely/internal/remotepush"
+	"blogfreely/internal/replica"
 	"blogfreely/internal/security"
 )
 
@@ -111,7 +112,7 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 	if sess := currentSession(r); sess != nil && sess.TokenHash != "" {
 		if s, ok := a.captureSession(sess.TokenHash); ok {
 			keep = &s
-			_ = a.store.DB.QueryRow(`SELECT username FROM users WHERE id = ?`,
+			_ = a.store.DB().QueryRow(`SELECT username FROM users WHERE id = ?`,
 				s.UserID).Scan(&keepUsername)
 		}
 	}
@@ -214,7 +215,7 @@ func (a *App) apiSyncStatus(w http.ResponseWriter, r *http.Request) {
 // swap.
 func (a *App) captureSession(tokenHash string) (model.Session, bool) {
 	var s model.Session
-	err := a.store.DB.QueryRow(`SELECT token_hash, user_id, csrf_token, ip, user_agent, created_at, expires_at
+	err := a.store.DB().QueryRow(`SELECT token_hash, user_id, csrf_token, ip, user_agent, created_at, expires_at
 		FROM sessions WHERE token_hash = ?`, tokenHash).Scan(
 		&s.TokenHash, &s.UserID, &s.CSRFToken, &s.IP, &s.UserAgent, &s.CreatedAt, &s.ExpiresAt)
 	return s, err == nil
@@ -242,9 +243,6 @@ func insertSessionIntoSnapshot(snapshotPath string, s model.Session, username st
 // replace the file, reopen. Requests racing the swap see a transient
 // failure; run it in a quiet window.
 func (a *App) hotSwapSnapshot(o remotepull.Options, sha string) error {
-	a.jobMu.Lock()
-	defer a.jobMu.Unlock()
-
 	if remotepull.AppliedSHA(a.cfg.DataDir) == sha {
 		return nil // another apply already caught up
 	}
@@ -274,48 +272,39 @@ func (a *App) swapDatabaseFile(src string) error {
 	a.flushPages()
 
 	previous := a.cfg.DBPath + ".pre-replica"
-	_ = os.Remove(previous)
 
-	old := a.store.DB
-	closeErr := old.Close()
-	// old.Close() checkpointed and removed the WAL companions; anything
-	// left over would be stale and must not survive the swap. A close
-	// error must not abort the swap: the handle is unusable either way, so
-	// the swap proceeds and the error travels up with the result.
-	_ = os.Remove(a.cfg.DBPath + "-wal")
-	_ = os.Remove(a.cfg.DBPath + "-shm")
-
-	rollback := func() {
-		a.log.Warn("restoring previous database after failed swap")
-	}
-	if _, err := os.Stat(a.cfg.DBPath); err == nil {
-		if err := os.Rename(a.cfg.DBPath, previous); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(src, a.cfg.DBPath); err != nil {
-		_ = os.Rename(previous, a.cfg.DBPath)
-		rollback()
+	// Requests that resolve the store handle during the short swap window
+	// get the closed old handle and fail cleanly; the handle itself is
+	// replaced atomically so there is no data race with concurrent readers.
+	old := a.store.DB()
+	reopenPrevious := func() {
 		if reopened, err := db.Open(a.cfg.DBPath); err == nil {
-			a.store.DB = reopened
+			a.store.SwapDB(reopened)
 		} else {
 			a.log.Error("database unavailable after failed swap", "err", err)
 		}
+	}
+	if err := old.Close(); err != nil {
+		reopenPrevious()
+		return fmt.Errorf("close current database: %w", err)
+	}
+	if err := replica.InstallDatabase(a.cfg.DBPath, src); err != nil {
+		reopenPrevious()
 		return err
 	}
 	newDB, err := db.Open(a.cfg.DBPath)
 	if err != nil {
+		a.log.Warn("restoring previous database after failed swap")
 		_ = os.Remove(a.cfg.DBPath)
-		_ = os.Rename(previous, a.cfg.DBPath)
-		rollback()
-		if reopened, rerr := db.Open(a.cfg.DBPath); rerr == nil {
-			a.store.DB = reopened
-		} else {
-			a.log.Error("database unavailable after failed swap", "err", rerr)
+		if rerr := os.Rename(previous, a.cfg.DBPath); rerr != nil {
+			a.log.Error("restore previous database", "err", rerr)
 		}
-		return fmt.Errorf("open applied database: %w (close err: %v)", err, closeErr)
+		reopenPrevious()
+		return fmt.Errorf("open applied database: %w", err)
 	}
-	a.store.DB = newDB
+	if replaced := a.store.SwapDB(newDB); replaced != nil && replaced != old {
+		_ = replaced.Close()
+	}
 	return nil
 }
 
@@ -343,6 +332,7 @@ func (a *App) adminSyncPush(w http.ResponseWriter, r *http.Request) {
 			BaseURL:  url,
 			Token:    token,
 			DBPath:   a.cfg.DBPath,
+			DB:       a.store.DB(),
 			MediaDir: a.cfg.MediaDir(),
 		}, a.log)
 		if err != nil {
@@ -527,6 +517,9 @@ func (a *App) hotSwapFromImport(staged string) error {
 	if err := a.swapDatabaseFile(staged); err != nil {
 		return err
 	}
+	// Operational backup/restore state lives in sync-config.json; never let
+	// a restored legacy snapshot carry secrets back into the database.
+	a.cleanOpsSettings()
 	a.recordSync("接收还原", "已接收备份站点推送的快照")
 	return nil
 }

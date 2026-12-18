@@ -158,6 +158,11 @@ func (a *App) langMiddleware(next http.Handler) http.Handler {
 				q := r.URL.Query()
 				q.Del("lang")
 				target := r.URL.Path
+				if safe := sanitizeNext(target); safe != "" {
+					target = safe
+				} else {
+					target = "/"
+				}
 				if enc := q.Encode(); enc != "" {
 					target += "?" + enc
 				}
@@ -257,7 +262,20 @@ func (a *App) issuesCSRFCookie(r *http.Request) bool {
 	if !isPublicPagePath(r.URL.Path) {
 		return true
 	}
-	return a.store.BoolSetting("comments_guest", false)
+	// Guest comments only need a token on an article page that actually
+	// renders the comment form. Issuing it for every public page would add
+	// Set-Cookie to cacheable pages.
+	return a.store.BoolSetting("comments_guest", false) && guestCommentFormPath(r.URL.Path)
+}
+
+// guestCommentFormPath reports whether path is a public article page, the
+// only anonymous page with a comment form.
+func guestCommentFormPath(p string) bool {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	return !reservedAliases[strings.ToLower(parts[0])]
 }
 
 // federationRequestPath reports whether path is authenticated by an HTTP

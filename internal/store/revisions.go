@@ -29,7 +29,7 @@ func (s *Store) SaveRevision(r *model.PostRevision) error {
 	var (
 		title, summary, contentMD string
 	)
-	err := s.DB.QueryRow(`SELECT title,summary,content_md FROM post_revisions
+	err := s.DB().QueryRow(`SELECT title,summary,content_md FROM post_revisions
 		WHERE post_id=? ORDER BY id DESC LIMIT 1`, r.PostID).Scan(&title, &summary, &contentMD)
 	if err == nil && title == r.Title && summary == r.Summary && contentMD == r.ContentMD {
 		return nil
@@ -39,7 +39,7 @@ func (s *Store) SaveRevision(r *model.PostRevision) error {
 	if r.AuthorID > 0 {
 		author = r.AuthorID
 	}
-	res, err := s.DB.Exec(`INSERT INTO post_revisions(post_id,author_id,title,summary,
+	res, err := s.DB().Exec(`INSERT INTO post_revisions(post_id,author_id,title,summary,
 		content_md,content_html,content_text,created_at) VALUES(?,?,?,?,?,?,?,?)`,
 		r.PostID, author, r.Title, r.Summary, r.ContentMD, r.ContentHTML, r.ContentText, now)
 	if err != nil {
@@ -48,7 +48,7 @@ func (s *Store) SaveRevision(r *model.PostRevision) error {
 	id, _ := res.LastInsertId()
 	r.ID = id
 	r.CreatedAt = now
-	_, err = s.DB.Exec(`DELETE FROM post_revisions WHERE post_id=? AND id NOT IN (
+	_, err = s.DB().Exec(`DELETE FROM post_revisions WHERE post_id=? AND id NOT IN (
 		SELECT id FROM post_revisions WHERE post_id=? ORDER BY id DESC LIMIT ?)`,
 		r.PostID, r.PostID, revisionLimit)
 	return err
@@ -56,7 +56,7 @@ func (s *Store) SaveRevision(r *model.PostRevision) error {
 
 // ListRevisions returns a post's history, newest first.
 func (s *Store) ListRevisions(postID int64) ([]*model.PostRevision, error) {
-	rows, err := s.DB.Query(`SELECT `+revisionCols+` FROM post_revisions
+	rows, err := s.DB().Query(`SELECT `+revisionCols+` FROM post_revisions
 		WHERE post_id=? ORDER BY id DESC`, postID)
 	if err != nil {
 		return nil, err
@@ -75,6 +75,6 @@ func (s *Store) ListRevisions(postID int64) ([]*model.PostRevision, error) {
 
 // PostRevisionByID loads one revision and checks that it belongs to postID.
 func (s *Store) PostRevisionByID(postID, revisionID int64) (*model.PostRevision, error) {
-	return scanRevision(s.DB.QueryRow(`SELECT `+revisionCols+` FROM post_revisions
+	return scanRevision(s.DB().QueryRow(`SELECT `+revisionCols+` FROM post_revisions
 		WHERE id=? AND post_id=?`, revisionID, postID))
 }

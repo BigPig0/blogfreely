@@ -363,7 +363,7 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 				confirmedAt = parseOldTime(subscribed)
 			}
 			token, _ := security.RandomToken(32)
-			_, _ = a.store.DB.Exec(`INSERT INTO subscribers(email,name,token_hash,status,created_at,confirmed_at)
+			_, _ = a.store.DB().Exec(`INSERT INTO subscribers(email,name,token_hash,status,created_at,confirmed_at)
 				VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET status=excluded.status,
 				confirmed_at=excluded.confirmed_at`,
 				strings.ToLower(email), "", security.TokenHash(token), status,

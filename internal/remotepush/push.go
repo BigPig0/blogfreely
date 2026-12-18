@@ -3,15 +3,20 @@ package remotepush
 import (
 	"archive/tar"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"blogfreely/internal/replica"
 )
 
 // PushOptions describes one restore push. BaseURL is the public site root,
@@ -21,6 +26,7 @@ type PushOptions struct {
 	BaseURL   string
 	Token     string
 	DBPath    string
+	DB        *sql.DB // when set, Push uploads a consistent snapshot from this handle
 	MediaDir  string
 	ChunkSize int64 // optional override, defaults to 2 MiB
 }
@@ -37,8 +43,8 @@ func (o PushOptions) validate() error {
 	if o.BaseURL == "" || o.Token == "" {
 		return errors.New("remote sync is not configured")
 	}
-	if !strings.HasPrefix(o.BaseURL, "http://") && !strings.HasPrefix(o.BaseURL, "https://") {
-		return errors.New("remote url must start with http:// or https://")
+	if err := validateRemoteURL(o.BaseURL); err != nil {
+		return err
 	}
 	if _, err := os.Stat(o.DBPath); err != nil {
 		return fmt.Errorf("local database: %w", err)
@@ -58,8 +64,26 @@ func Push(ctx context.Context, o PushOptions, log *slog.Logger) (PushResult, err
 	if chunk <= 0 {
 		chunk = 2 << 20
 	}
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	base := strings.TrimRight(o.BaseURL, "/")
+
+	// Upload a consistent snapshot rather than the live file: committed
+	// transactions may still be in the -wal sidecar, and the main file can
+	// be read mid-write.
+	dbPath := o.DBPath
+	if o.DB != nil {
+		tmpDir, err := os.MkdirTemp("", "blogfreely-push-db-*")
+		if err != nil {
+			return result, err
+		}
+		defer os.RemoveAll(tmpDir)
+		dbPath = filepath.Join(tmpDir, "snapshot.db")
+		if err := replica.SnapshotDB(ctx, o.DB, dbPath); err != nil {
+			return result, fmt.Errorf("snapshot local database: %w", err)
+		}
+	}
 
 	// ---- what does the receiver already have? ----
 	var status struct {
@@ -75,7 +99,7 @@ func Push(ctx context.Context, o PushOptions, log *slog.Logger) (PushResult, err
 	}
 
 	// ---- snapshot (skip if identical, resume if partial) ----
-	localSha := fileSHA256(o.DBPath)
+	localSha := fileSHA256(dbPath)
 	if localSha == "" {
 		return result, errors.New("cannot hash local database")
 	}
@@ -83,7 +107,7 @@ func Push(ctx context.Context, o PushOptions, log *slog.Logger) (PushResult, err
 		result.SnapshotSkipped = true
 		log.Info("remote database already matches", "sha256", localSha)
 	} else {
-		src, err := os.Open(o.DBPath)
+		src, err := os.Open(dbPath)
 		if err != nil {
 			return result, err
 		}
@@ -125,12 +149,16 @@ func Push(ctx context.Context, o PushOptions, log *slog.Logger) (PushResult, err
 		log.Info("remote media already matches", "files", len(localInv))
 		return result, nil
 	}
-	tarPath := filepath.Join(os.TempDir(), "blogfreely-push-media.tar")
+	tarDir, err := os.MkdirTemp("", "blogfreely-push-media-*")
+	if err != nil {
+		return result, err
+	}
+	defer os.RemoveAll(tarDir)
+	tarPath := filepath.Join(tarDir, "media.tar")
 	tarSize, err := buildMediaTar(tarPath, o.MediaDir, missing)
 	if err != nil {
 		return result, err
 	}
-	defer os.Remove(tarPath)
 
 	src, err := os.Open(tarPath)
 	if err != nil {
@@ -291,4 +319,28 @@ func buildMediaTar(path, mediaDir string, files []InventoryFile) (int64, error) 
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+// validateRemoteURL requires HTTPS except for loopback development targets:
+// pushes carry the full database and administrator token.
+func validateRemoteURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("remote url is invalid")
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return errors.New("remote url must use https (plain http is only allowed for loopback)")
+	default:
+		return errors.New("remote url must use https")
+	}
 }

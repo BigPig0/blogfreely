@@ -203,3 +203,20 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		t.Fatalf("pull with a wrong token succeeded")
 	}
 }
+
+func TestMediaDestinationRejectsTraversal(t *testing.T) {
+	root := t.TempDir()
+	good, err := mediaDestination(root, "2026/01/pic.png")
+	if err != nil {
+		t.Fatalf("valid path rejected: %v", err)
+	}
+	want := filepath.Join(root, "2026", "01", "pic.png")
+	if good != want {
+		t.Fatalf("destination = %q, want %q", good, want)
+	}
+	for _, bad := range []string{"", "../outside", "a/../../outside", "/etc/passwd", "a//b", `a\..\b`, "a/./b"} {
+		if dest, err := mediaDestination(root, bad); err == nil {
+			t.Fatalf("path %q accepted as %q", bad, dest)
+		}
+	}
+}

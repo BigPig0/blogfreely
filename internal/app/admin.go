@@ -300,6 +300,12 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 	if slug == "" {
 		slug = slugify(title)
 	}
+	if !validPostSlug(slug) {
+		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.new_post"), User: u,
+			Blogs: a.blogsForArea(u, adminArea), Blog: blog, Form: form, Message: "new",
+			Errors: []string{a.i18n.T(lang, "error.slug_invalid")}})
+		return
+	}
 	slug = a.uniqueSlug(blog.ID, slug, 0)
 	html, text := a.md.Render(content)
 	p := &model.Post{
@@ -401,6 +407,17 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	previous := *p
 	if slug == "" {
 		slug = slugify(title)
+	}
+	if slug != p.Slug && !validPostSlug(slug) {
+		a.render(w, r, 400, "admin_editor", &Page{Title: a.i18n.T(lang, "admin.edit_post"), User: u,
+			Post: p, Blog: blog, Blogs: a.blogsForArea(u, adminArea),
+			Form: map[string]string{
+				"title": title, "slug": slug, "summary": summary, "content_md": content,
+				"status": status, "tags": tags, "blog_id": strconv.FormatInt(blogID, 10),
+				"pinned": boolString(pinned), "scheduled_at": strings.TrimSpace(r.FormValue("scheduled_at")),
+			},
+			Errors: []string{a.i18n.T(lang, "error.slug_invalid")}})
+		return
 	}
 	slug = a.uniqueSlug(blog.ID, slug, p.ID)
 	wasPublished := p.Status == "published"

@@ -6,19 +6,37 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"blogfreely/internal/model"
 )
 
-// Store wraps the database.
+// Store wraps the database. The handle is kept in an atomic pointer so a
+// running server can swap in a restored snapshot without racing goroutines
+// that are resolving the database for their next query.
 type Store struct {
-	DB *sql.DB
+	db atomic.Pointer[sql.DB]
 }
 
-func New(db *sql.DB) *Store { return &Store{DB: db} }
+func New(db *sql.DB) *Store {
+	s := &Store{}
+	s.db.Store(db)
+	return s
+}
 
-func (s *Store) Close() error { return s.DB.Close() }
+// DB returns the current database handle.
+func (s *Store) DB() *sql.DB { return s.db.Load() }
+
+// SwapDB atomically installs a new handle and returns the previous one.
+func (s *Store) SwapDB(database *sql.DB) *sql.DB { return s.db.Swap(database) }
+
+func (s *Store) Close() error {
+	if database := s.DB(); database != nil {
+		return database.Close()
+	}
+	return nil
+}
 
 func nowRFC() string { return time.Now().UTC().Format(time.RFC3339) }
 func futureRFC(d time.Duration) string {
@@ -66,7 +84,7 @@ func (s *Store) CreateUser(u *model.User) (int64, error) {
 	if u.MaxBlogs < 1 {
 		u.MaxBlogs = 1
 	}
-	res, err := s.DB.Exec(`INSERT INTO users
+	res, err := s.DB().Exec(`INSERT INTO users
 		(username,email,password_hash,display_name,role,status,language,email_verified,
 		can_create_blogs,max_blogs,created_by_admin,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -84,36 +102,36 @@ func (s *Store) CreateUser(u *model.User) (int64, error) {
 // accounts are excluded so they never consume the public daily quota.
 func (s *Store) CountSelfRegisteredUsersSince(since string) (int, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM users
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM users
 		WHERE created_by_admin=0 AND created_at>=?`, since).Scan(&n)
 	return n, err
 }
 
 func (s *Store) UserByID(id int64) (*model.User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`, id))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`, id))
 }
 
 func (s *Store) UserByUsername(username string) (*model.User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
 }
 
 func (s *Store) UserByEmail(email string) (*model.User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE email=?`, email))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE email=?`, email))
 }
 
 // UserByLogin matches username or email, case-insensitively.
 func (s *Store) UserByLogin(login string) (*model.User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE username=? OR email=?`, login, login))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE username=? OR email=?`, login, login))
 }
 
 func (s *Store) CountUsers() (int, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
 	return n, err
 }
 
 func (s *Store) ListUsers() ([]*model.User, error) {
-	rows, err := s.DB.Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
+	rows, err := s.DB().Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +148,7 @@ func (s *Store) ListUsers() ([]*model.User, error) {
 }
 
 func (s *Store) UpdateUserProfile(id int64, display, email, lang string) error {
-	_, err := s.DB.Exec(`UPDATE users SET display_name=?, language=?,
+	_, err := s.DB().Exec(`UPDATE users SET display_name=?, language=?,
 		email_verified=CASE WHEN lower(email)=lower(?) THEN email_verified ELSE 0 END,
 		email=?, updated_at=? WHERE id=?`,
 		display, lang, email, email, nowRFC(), id)
@@ -138,18 +156,18 @@ func (s *Store) UpdateUserProfile(id int64, display, email, lang string) error {
 }
 
 func (s *Store) SetPassword(id int64, hash string) error {
-	_, err := s.DB.Exec(`UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, nowRFC(), id)
+	_, err := s.DB().Exec(`UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, nowRFC(), id)
 	return err
 }
 
 func (s *Store) SetUserRoleStatus(id int64, role, status string) error {
-	_, err := s.DB.Exec(`UPDATE users SET role=?, status=?, updated_at=? WHERE id=?`, role, status, nowRFC(), id)
+	_, err := s.DB().Exec(`UPDATE users SET role=?, status=?, updated_at=? WHERE id=?`, role, status, nowRFC(), id)
 	if err != nil || status == "active" {
 		return err
 	}
 	// A disabled account must not keep usable credentials.
-	_, _ = s.DB.Exec(`DELETE FROM api_tokens WHERE user_id=?`, id)
-	_, _ = s.DB.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
+	_, _ = s.DB().Exec(`DELETE FROM api_tokens WHERE user_id=?`, id)
+	_, _ = s.DB().Exec(`DELETE FROM sessions WHERE user_id=?`, id)
 	return nil
 }
 
@@ -157,22 +175,22 @@ func (s *Store) SetUserBlogPolicy(id int64, canCreate bool, maxBlogs int) error 
 	if maxBlogs < 1 {
 		maxBlogs = 1
 	}
-	_, err := s.DB.Exec(`UPDATE users SET can_create_blogs=?, max_blogs=?, updated_at=? WHERE id=?`,
+	_, err := s.DB().Exec(`UPDATE users SET can_create_blogs=?, max_blogs=?, updated_at=? WHERE id=?`,
 		boolInt(canCreate), maxBlogs, nowRFC(), id)
 	return err
 }
 
 func (s *Store) SetEmailVerified(id int64) error {
-	_, err := s.DB.Exec(`UPDATE users SET email_verified=1, updated_at=? WHERE id=?`, nowRFC(), id)
+	_, err := s.DB().Exec(`UPDATE users SET email_verified=1, updated_at=? WHERE id=?`, nowRFC(), id)
 	return err
 }
 
 func (s *Store) TouchLogin(id int64) {
-	_, _ = s.DB.Exec(`UPDATE users SET last_login_at=? WHERE id=?`, nowRFC(), id)
+	_, _ = s.DB().Exec(`UPDATE users SET last_login_at=? WHERE id=?`, nowRFC(), id)
 }
 
 func (s *Store) DeleteUser(id int64) error {
-	_, err := s.DB.Exec(`DELETE FROM users WHERE id=?`, id)
+	_, err := s.DB().Exec(`DELETE FROM users WHERE id=?`, id)
 	return err
 }
 
@@ -180,7 +198,7 @@ func (s *Store) DeleteUser(id int64) error {
 
 func (s *Store) Setting(key, def string) string {
 	var v string
-	err := s.DB.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	err := s.DB().QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return def
 	}
@@ -208,13 +226,13 @@ func (s *Store) IntSetting(key string, def int) int {
 }
 
 func (s *Store) SetSetting(key, value string) error {
-	_, err := s.DB.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+	_, err := s.DB().Exec(`INSERT INTO settings(key,value) VALUES(?,?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
 }
 
 func (s *Store) SetSettings(kv map[string]string) error {
-	tx, err := s.DB.Begin()
+	tx, err := s.DB().Begin()
 	if err != nil {
 		return err
 	}
@@ -229,7 +247,7 @@ func (s *Store) SetSettings(kv map[string]string) error {
 }
 
 func (s *Store) Settings() (map[string]string, error) {
-	rows, err := s.DB.Query(`SELECT key, value FROM settings`)
+	rows, err := s.DB().Query(`SELECT key, value FROM settings`)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +269,7 @@ func (s *Store) CreateSession(sess *model.Session) error {
 	if sess.CreatedAt == "" {
 		sess.CreatedAt = nowRFC()
 	}
-	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,csrf_token,ip,user_agent,created_at,expires_at)
+	_, err := s.DB().Exec(`INSERT INTO sessions(token_hash,user_id,csrf_token,ip,user_agent,created_at,expires_at)
 		VALUES(?,?,?,?,?,?,?)`, sess.TokenHash, sess.UserID, sess.CSRFToken, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt)
 	return err
 }
@@ -260,7 +278,7 @@ func (s *Store) CreateSession(sess *model.Session) error {
 func (s *Store) SessionWithUser(tokenHash string) (*model.Session, *model.User, error) {
 	var sess model.Session
 	var uid int64
-	err := s.DB.QueryRow(`SELECT token_hash,user_id,csrf_token,ip,user_agent,created_at,expires_at
+	err := s.DB().QueryRow(`SELECT token_hash,user_id,csrf_token,ip,user_agent,created_at,expires_at
 		FROM sessions WHERE token_hash=? AND expires_at > ?`, tokenHash, nowRFC()).
 		Scan(&sess.TokenHash, &uid, &sess.CSRFToken, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt)
 	if err != nil {
@@ -275,24 +293,24 @@ func (s *Store) SessionWithUser(tokenHash string) (*model.Session, *model.User, 
 }
 
 func (s *Store) DeleteSession(tokenHash string) error {
-	_, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash=?`, tokenHash)
+	_, err := s.DB().Exec(`DELETE FROM sessions WHERE token_hash=?`, tokenHash)
 	return err
 }
 
 func (s *Store) DeleteUserSessions(userID int64) error {
-	_, err := s.DB.Exec(`DELETE FROM sessions WHERE user_id=?`, userID)
+	_, err := s.DB().Exec(`DELETE FROM sessions WHERE user_id=?`, userID)
 	return err
 }
 
 func (s *Store) CleanupSessions() error {
-	_, err := s.DB.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, nowRFC())
+	_, err := s.DB().Exec(`DELETE FROM sessions WHERE expires_at <= ?`, nowRFC())
 	return err
 }
 
 // ---------- one-time tokens ----------
 
 func (s *Store) CreateToken(userID int64, kind, hash string, d time.Duration) error {
-	_, err := s.DB.Exec(`INSERT INTO tokens(token_hash,user_id,kind,expires_at,created_at)
+	_, err := s.DB().Exec(`INSERT INTO tokens(token_hash,user_id,kind,expires_at,created_at)
 		VALUES(?,?,?,?,?)`, hash, userID, kind, futureRFC(d), nowRFC())
 	return err
 }
@@ -300,14 +318,14 @@ func (s *Store) CreateToken(userID int64, kind, hash string, d time.Duration) er
 // PeekToken validates a token without consuming it.
 func (s *Store) PeekToken(hash, kind string) (int64, error) {
 	var uid int64
-	err := s.DB.QueryRow(`SELECT user_id FROM tokens
+	err := s.DB().QueryRow(`SELECT user_id FROM tokens
 		WHERE token_hash=? AND kind=? AND used_at='' AND expires_at > ?`, hash, kind, nowRFC()).Scan(&uid)
 	return uid, err
 }
 
 // ConsumeToken atomically marks a token used and returns its user.
 func (s *Store) ConsumeToken(hash, kind string) (int64, error) {
-	tx, err := s.DB.Begin()
+	tx, err := s.DB().Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -329,31 +347,31 @@ func (s *Store) ConsumeToken(hash, kind string) (int64, error) {
 }
 
 func (s *Store) CleanupTokens() error {
-	_, err := s.DB.Exec(`DELETE FROM tokens WHERE expires_at <= ? OR used_at <> ''`, nowRFC())
+	_, err := s.DB().Exec(`DELETE FROM tokens WHERE expires_at <= ? OR used_at <> ''`, nowRFC())
 	return err
 }
 
 // ---------- API tokens ----------
 
 func (s *Store) CreateAPIToken(userID int64, name, hash string) error {
-	_, err := s.DB.Exec(`INSERT INTO api_tokens(token_hash,user_id,name,created_at) VALUES(?,?,?,?)`,
+	_, err := s.DB().Exec(`INSERT INTO api_tokens(token_hash,user_id,name,created_at) VALUES(?,?,?,?)`,
 		hash, userID, name, nowRFC())
 	return err
 }
 
 func (s *Store) UserByAPIToken(hash string) (*model.User, error) {
 	var uid int64
-	err := s.DB.QueryRow(`SELECT u.id FROM api_tokens t JOIN users u ON u.id=t.user_id
+	err := s.DB().QueryRow(`SELECT u.id FROM api_tokens t JOIN users u ON u.id=t.user_id
 		WHERE t.token_hash=? AND u.status='active'`, hash).Scan(&uid)
 	if err != nil {
 		return nil, err
 	}
-	_, _ = s.DB.Exec(`UPDATE api_tokens SET last_used_at=? WHERE token_hash=?`, nowRFC(), hash)
+	_, _ = s.DB().Exec(`UPDATE api_tokens SET last_used_at=? WHERE token_hash=?`, nowRFC(), hash)
 	return s.UserByID(uid)
 }
 
 func (s *Store) ListAPITokens(userID int64) ([]map[string]string, error) {
-	rows, err := s.DB.Query(`SELECT name, created_at, last_used_at FROM api_tokens WHERE user_id=? ORDER BY created_at DESC`, userID)
+	rows, err := s.DB().Query(`SELECT name, created_at, last_used_at FROM api_tokens WHERE user_id=? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +388,7 @@ func (s *Store) ListAPITokens(userID int64) ([]map[string]string, error) {
 }
 
 func (s *Store) DeleteAPIToken(userID int64, name string) error {
-	_, err := s.DB.Exec(`DELETE FROM api_tokens WHERE user_id=? AND name=?`, userID, name)
+	_, err := s.DB().Exec(`DELETE FROM api_tokens WHERE user_id=? AND name=?`, userID, name)
 	return err
 }
 

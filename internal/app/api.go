@@ -108,6 +108,9 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "authentication required"})
 		return
 	}
+	if !a.apiWriteAllowed(w, u) {
+		return
+	}
 	var in struct {
 		BlogID    int64    `json:"blog_id"`
 		Blog      string   `json:"blog"`
@@ -155,6 +158,10 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 	if slug == "" {
 		slug = slugify(title)
 	}
+	if !validPostSlug(slug) {
+		writeJSON(w, 400, map[string]string{"error": "slug may only contain lowercase letters, numbers and hyphens"})
+		return
+	}
 	slug = a.uniqueSlug(blog.ID, slug, 0)
 	html, text := a.md.Render(content)
 	p := &model.Post{BlogID: blog.ID, AuthorID: u.ID, Slug: slug, Title: title,
@@ -185,6 +192,9 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "authentication required"})
 		return
 	}
+	if !a.apiWriteAllowed(w, u) {
+		return
+	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	p, err := a.store.PostByID(id)
 	if err != nil {
@@ -213,7 +223,12 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 		p.Title = strings.TrimSpace(*in.Title)
 	}
 	if in.Slug != nil && strings.TrimSpace(*in.Slug) != "" {
-		p.Slug = a.uniqueSlug(p.BlogID, strings.TrimSpace(*in.Slug), p.ID)
+		slug := strings.TrimSpace(*in.Slug)
+		if slug != p.Slug && !validPostSlug(slug) {
+			writeJSON(w, 400, map[string]string{"error": "slug may only contain lowercase letters, numbers and hyphens"})
+			return
+		}
+		p.Slug = a.uniqueSlug(p.BlogID, slug, p.ID)
 	}
 	if in.Summary != nil {
 		p.Summary = *in.Summary
@@ -260,6 +275,9 @@ func (a *App) apiPostDelete(w http.ResponseWriter, r *http.Request) {
 	u := a.apiUser(r)
 	if u == nil {
 		writeJSON(w, 401, map[string]string{"error": "authentication required"})
+		return
+	}
+	if !a.apiWriteAllowed(w, u) {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -330,6 +348,10 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]any{"code": 401, "error_msg": "authentication required"})
 		return
 	}
+	if !a.limits.Allow("api-write:"+strconv.FormatInt(u.ID, 10), 60, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 429, "error_msg": "rate limit exceeded"})
+		return
+	}
 	b, err := a.store.BlogByAlias(r.PathValue("alias"))
 	if err != nil || !a.canManageBlog(u, b) {
 		writeJSON(w, 403, map[string]any{"code": 403, "error_msg": "forbidden"})
@@ -355,6 +377,10 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimSpace(in.Slug)
 	if slug == "" {
 		slug = slugify(in.Title)
+	}
+	if !validPostSlug(slug) {
+		writeJSON(w, 400, map[string]any{"code": 400, "error_msg": "slug may only contain lowercase letters, numbers and hyphens"})
+		return
 	}
 	slug = a.uniqueSlug(b.ID, slug, 0)
 	html, text := a.md.Render(in.Body)
@@ -384,3 +410,12 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 
 var _ = errors.Is
 var _ = io.EOF
+
+// apiWriteAllowed rate limits mutating API requests per account.
+func (a *App) apiWriteAllowed(w http.ResponseWriter, u *model.User) bool {
+	if a.limits.Allow("api-write:"+strconv.FormatInt(u.ID, 10), 60, time.Minute) {
+		return true
+	}
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+	return false
+}

@@ -16,8 +16,11 @@ import (
 // the body also gives us an ETag: a returning browser revalidates and gets a
 // 304 straight from memory, without touching the database or the templates.
 const (
-	publicPageTTL          = 45 * time.Second
+	// Keep entries longer than the browser max-age so a revalidation after
+	// 60 seconds still hits the in-process copy and returns 304.
+	publicPageTTL          = 2 * time.Minute
 	publicPageMaxEntries   = 512
+	publicPageMaxBody      = 1 << 20 // 1 MiB per rendered page
 	publicPageCacheControl = "public, max-age=60, s-maxage=300"
 )
 
@@ -31,12 +34,21 @@ type cachedPage struct {
 
 // pageCache is a small in-memory store for rendered public pages.
 type pageCache struct {
-	mu      sync.Mutex
-	entries map[string]*cachedPage
+	mu         sync.Mutex
+	entries    map[string]*cachedPage
+	flights    map[string]*pageFlight
+	generation uint64
+}
+
+type pageFlight struct {
+	done chan struct{}
 }
 
 func newPageCache() *pageCache {
-	return &pageCache{entries: make(map[string]*cachedPage)}
+	return &pageCache{
+		entries: make(map[string]*cachedPage),
+		flights: make(map[string]*pageFlight),
+	}
 }
 
 func (c *pageCache) get(key string) (*cachedPage, bool) {
@@ -53,9 +65,12 @@ func (c *pageCache) get(key string) (*cachedPage, bool) {
 	return e, true
 }
 
-func (c *pageCache) put(key string, e *cachedPage) {
+func (c *pageCache) put(key string, e *cachedPage, generation uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if generation != c.generation {
+		return // a write flushed the cache while this page was rendering
+	}
 	if len(c.entries) >= publicPageMaxEntries {
 		now := time.Now()
 		for k, v := range c.entries {
@@ -78,10 +93,40 @@ func (c *pageCache) put(key string, e *cachedPage) {
 	c.entries[key] = e
 }
 
+func (c *pageCache) snapshotGeneration() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.generation
+}
+
+// begin returns the in-flight render for key, or registers this caller as the
+// leader. Followers wait for the leader and then use the cached result if it
+// was cacheable.
+func (c *pageCache) begin(key string) (*pageFlight, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f, ok := c.flights[key]; ok {
+		return f, false
+	}
+	f := &pageFlight{done: make(chan struct{})}
+	c.flights[key] = f
+	return f, true
+}
+
+func (c *pageCache) finish(key string, f *pageFlight) {
+	c.mu.Lock()
+	if c.flights[key] == f {
+		delete(c.flights, key)
+	}
+	c.mu.Unlock()
+	close(f.done)
+}
+
 // flush drops every rendered page. Called after any write, and after a
 // background job (scheduled publish, replica restore) changes content.
 func (c *pageCache) flush() {
 	c.mu.Lock()
+	c.generation++
 	c.entries = make(map[string]*cachedPage)
 	c.mu.Unlock()
 }
@@ -99,6 +144,27 @@ type cacheRecorder struct {
 	status int
 	body   bytes.Buffer
 }
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	if r.status == 0 {
+		r.status = status
+	}
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.ResponseWriter.Write(p)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *cacheRecorder) Header() http.Header { return r.header }
 
@@ -121,12 +187,28 @@ func (r *cacheRecorder) Write(p []byte) (int, error) {
 func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			// Any write can change a public page. Dropping the whole set is
-			// cheaper than mapping pages to rows, and writes are rare.
-			a.flushPages()
+			// Writes invalidate the shared cache only after they succeed;
+			// failed logins or rejected CSRF requests must not be able to
+			// flush it from outside.
+			sw := &statusRecorder{ResponseWriter: w}
+			next.ServeHTTP(sw, r)
+			if sw.status == 0 {
+				sw.status = http.StatusOK
+			}
+			if sw.status < http.StatusBadRequest {
+				a.flushPages()
+			}
+			return
 		}
 		key, ok := a.pageCacheKey(r)
 		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Outer middleware may already have attached a per-visitor cookie
+		// (for example clearing a stale session). Such a response must never
+		// be served as the shared copy or stored in the cache.
+		if w.Header().Get("Set-Cookie") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -136,22 +218,43 @@ func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		flight, leader := a.pages.begin(key)
+		if leader {
+			defer a.pages.finish(key, flight)
+		} else {
+			select {
+			case <-flight.done:
+			case <-r.Context().Done():
+				return
+			}
+			if e, hit := a.pages.get(key); hit && !requestBypassesCache(r) {
+				w.Header().Set("X-Page-Cache", "HIT")
+				writeCachedPage(w, r, e)
+				return
+			}
+		}
+
+		generation := a.pages.snapshotGeneration()
 		rec := &cacheRecorder{header: make(http.Header, 16)}
 		next.ServeHTTP(rec, r)
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
 		body := rec.body.Bytes()
-		if cacheableResponse(rec) {
+		if leader && cacheableResponse(rec) {
 			a.pages.put(key, &cachedPage{
 				header:  rec.header.Clone(),
 				body:    append([]byte(nil), body...),
 				etag:    rec.header.Get("ETag"),
 				expires: time.Now().Add(publicPageTTL),
-			})
+			}, generation)
 		}
 		for k, vv := range rec.header {
 			w.Header()[k] = append([]string(nil), vv...)
+		}
+		if w.Header().Get("Set-Cookie") != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Del("ETag")
 		}
 		w.Header().Set("X-Page-Cache", "MISS")
 		w.WriteHeader(rec.status)
@@ -178,7 +281,7 @@ func (a *App) pageCacheKey(r *http.Request) (string, bool) {
 // cacheableResponse accepts a buffered response only when the renderer marked
 // it shareable: an explicit shared TTL, an ETag and no cookie.
 func cacheableResponse(rec *cacheRecorder) bool {
-	if rec.status != http.StatusOK || len(rec.body.Bytes()) == 0 {
+	if rec.status != http.StatusOK || len(rec.body.Bytes()) == 0 || rec.body.Len() > publicPageMaxBody {
 		return false
 	}
 	if rec.header.Get("Set-Cookie") != "" || rec.header.Get("ETag") == "" {
@@ -191,6 +294,10 @@ func writeCachedPage(w http.ResponseWriter, r *http.Request, e *cachedPage) {
 	h := w.Header()
 	for k, vv := range e.header {
 		h[k] = append([]string(nil), vv...)
+	}
+	if h.Get("Set-Cookie") != "" {
+		h.Set("Cache-Control", "no-store")
+		h.Del("ETag")
 	}
 	if etagMatches(r.Header.Get("If-None-Match"), e.etag) {
 		w.WriteHeader(http.StatusNotModified)

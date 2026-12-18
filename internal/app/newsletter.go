@@ -175,7 +175,7 @@ func (a *App) adminSubscribersCSV(w http.ResponseWriter, r *http.Request) {
 	if a.requireAdmin(w, r) == nil {
 		return
 	}
-	subs, err := a.store.ListSubscribers("", 0, 5000)
+	subs, err := a.store.AllSubscribers("")
 	if err != nil {
 		a.renderError(w, r, 500, "error.server")
 		return

@@ -23,8 +23,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"blogfreely/internal/db"
+	"blogfreely/internal/replica"
 	"blogfreely/internal/security"
 )
 
@@ -62,6 +64,14 @@ type Receiver struct {
 	cfg    ReceiverConfig
 	mu     sync.Mutex // serializes staging writes
 	secret string     // sha256 hex of the accepted token
+
+	// db hash cache keyed by file size and modification time. The database
+	// can be tens of megabytes; recomputing it on every status poll while a
+	// transfer is in flight is needless I/O.
+	dbSize  int64
+	dbMod   time.Time
+	dbSHA   string
+	dbCache bool
 }
 
 // NewReceiver validates the configuration and returns a receiver. The
@@ -87,6 +97,10 @@ func (rc *Receiver) stagingPath(kind string) string {
 // ServeHTTP authorizes the request and dispatches it to the import
 // handlers.
 func (rc *Receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Snapshot and media uploads can take far longer than the server's
+	// default write timeout on a slow link; stream without a deadline.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	if !rc.authorized(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
@@ -135,19 +149,6 @@ func hashToken(token string) string {
 	return security.TokenHash(token)
 }
 
-// preserveRestoreMode writes restore_mode and sync_restore_token back into
-// the freshly applied database so a multi-part restore can continue.
-func preserveRestoreMode(dbPath, token string) error {
-	database, err := db.Open(dbPath) // idempotent migrations
-	if err != nil {
-		return err
-	}
-	defer database.Close()
-	_, err = database.Exec(`INSERT INTO settings (key, value) VALUES ('restore_mode', '1'), ('sync_restore_token', ?)
-		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, token)
-	return err
-}
-
 // fileSHA256 returns the hex SHA-256 of a file, or "" if it cannot be read.
 func fileSHA256(path string) string {
 	f, err := os.Open(path)
@@ -173,7 +174,7 @@ func (rc *Receiver) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"staged": map[string]int64{kindSnapshot: 0, kindMedia: 0},
 		"media":  []map[string]any{},
 	}
-	if sha := fileSHA256(rc.cfg.DBPath); sha != "" {
+	if sha := rc.databaseSHA(); sha != "" {
 		resp["db_sha256"] = sha
 	}
 	for _, kind := range []string{kindSnapshot, kindMedia} {
@@ -188,6 +189,28 @@ func (rc *Receiver) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
+// databaseSHA returns the current database digest, reusing the previous
+// result while the file's size and modification time are unchanged. Callers
+// hold rc.mu.
+func (rc *Receiver) databaseSHA() string {
+	info, err := os.Stat(rc.cfg.DBPath)
+	if err != nil {
+		return ""
+	}
+	if rc.dbCache && rc.dbSize == info.Size() && rc.dbMod.Equal(info.ModTime()) {
+		return rc.dbSHA
+	}
+	sha := fileSHA256(rc.cfg.DBPath)
+	if sha == "" {
+		return ""
+	}
+	rc.dbSize = info.Size()
+	rc.dbMod = info.ModTime()
+	rc.dbSHA = sha
+	rc.dbCache = true
+	return sha
+}
+
 // handleStage appends the request body to the staged file for kind,
 // expecting the current staged size to equal ?offset=. A mismatch is
 // reported as 409 with the actual size so the sender can seek and retry.
@@ -198,8 +221,8 @@ func (rc *Receiver) handleStage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var offset int64
-	if _, err := fmt.Sscanf(r.URL.Query().Get("offset"), "%d", &offset); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "offset must be a number"})
+	if _, err := fmt.Sscanf(r.URL.Query().Get("offset"), "%d", &offset); err != nil || offset < 0 {
+		writeJSON(w, 400, map[string]string{"error": "offset must be a non-negative number"})
 		return
 	}
 	if r.Header.Get("Content-Type") == "" {
@@ -310,12 +333,13 @@ func (rc *Receiver) handleCommit(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
-			// The applied snapshot carries the backup's settings table and
-			// would turn restore mode off mid-restore; keep the receiver's
-			// own restore configuration so the media transfer can follow.
-			if rc.cfg.Token != "" {
-				_ = preserveRestoreMode(rc.cfg.DBPath, rc.cfg.Token)
-			}
+			rc.dbCache = false
+			// The staged file must be discarded, otherwise a later push with
+			// new data would resume/commit against the stale bytes.
+			_ = os.Remove(staged)
+			// Restore mode and its token live in sync-config.json, so they
+			// survive the snapshot swap without being written back into the
+			// database (where later exports would leak them).
 			writeJSON(w, 200, map[string]any{"applied": body.Kind, "sha256": body.SHA256})
 			return
 		}
@@ -326,26 +350,13 @@ func (rc *Receiver) handleCommit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer lock.Unlock()
-		if err := os.MkdirAll(filepath.Dir(rc.cfg.DBPath), 0o750); err != nil {
+		if err := replica.InstallDatabase(rc.cfg.DBPath, staged); err != nil {
 			writeJSON(w, 500, map[string]string{"error": "server error"})
 			return
 		}
-		previous := rc.cfg.DBPath + ".pre-replica"
-		_ = os.Remove(previous)
-		if _, err := os.Stat(rc.cfg.DBPath); err == nil {
-			if err := os.Rename(rc.cfg.DBPath, previous); err != nil {
-				writeJSON(w, 500, map[string]string{"error": "server error"})
-				return
-			}
-		}
-		if err := os.Rename(staged, rc.cfg.DBPath); err != nil {
-			_ = os.Rename(previous, rc.cfg.DBPath) // roll back
-			writeJSON(w, 500, map[string]string{"error": "server error"})
-			return
-		}
-		// Verify opened the staged file, leaving WAL companions behind.
 		_ = os.Remove(staged + "-wal")
 		_ = os.Remove(staged + "-shm")
+		rc.dbCache = false
 		writeJSON(w, 200, map[string]any{"applied": body.Kind, "sha256": body.SHA256})
 	case kindMedia:
 		f, err := os.Open(staged)

@@ -13,13 +13,13 @@ import (
 // confirmed subscribers are left untouched. The caller stores only the hash
 // of the opt-in token.
 func (s *Store) UpsertSubscriber(email, name, tokenHash string) (id int64, status string, created bool, err error) {
-	row := s.DB.QueryRow(`SELECT id,status FROM subscribers WHERE email=?`, email)
+	row := s.DB().QueryRow(`SELECT id,status FROM subscribers WHERE email=?`, email)
 	var existingID int64
 	var existingStatus string
 	err = row.Scan(&existingID, &existingStatus)
 	switch {
 	case err == sql.ErrNoRows:
-		res, ierr := s.DB.Exec(`INSERT INTO subscribers(email,name,token_hash,status,created_at)
+		res, ierr := s.DB().Exec(`INSERT INTO subscribers(email,name,token_hash,status,created_at)
 			VALUES(?,?,?,'pending',?)`, email, name, tokenHash, nowRFC())
 		if ierr != nil {
 			return 0, "", false, ierr
@@ -32,7 +32,7 @@ func (s *Store) UpsertSubscriber(email, name, tokenHash string) (id int64, statu
 	if existingStatus == "confirmed" {
 		return existingID, "confirmed", false, nil
 	}
-	_, err = s.DB.Exec(`UPDATE subscribers SET name=?, token_hash=?, status='pending',
+	_, err = s.DB().Exec(`UPDATE subscribers SET name=?, token_hash=?, status='pending',
 		confirmed_at='', unsubscribed_at='' WHERE id=?`, name, tokenHash, existingID)
 	if err != nil {
 		return 0, "", false, err
@@ -42,42 +42,42 @@ func (s *Store) UpsertSubscriber(email, name, tokenHash string) (id int64, statu
 
 func (s *Store) ConfirmSubscriber(tokenHash string) (string, error) {
 	var email string
-	err := s.DB.QueryRow(`SELECT email FROM subscribers WHERE token_hash=? AND status='pending'`, tokenHash).Scan(&email)
+	err := s.DB().QueryRow(`SELECT email FROM subscribers WHERE token_hash=? AND status='pending'`, tokenHash).Scan(&email)
 	if err != nil {
 		return "", err
 	}
-	_, err = s.DB.Exec(`UPDATE subscribers SET status='confirmed', confirmed_at=? WHERE token_hash=? AND status='pending'`,
+	_, err = s.DB().Exec(`UPDATE subscribers SET status='confirmed', confirmed_at=? WHERE token_hash=? AND status='pending'`,
 		nowRFC(), tokenHash)
 	return email, err
 }
 
 func (s *Store) Unsubscribe(tokenHash string) (string, error) {
 	var email string
-	err := s.DB.QueryRow(`SELECT email FROM subscribers WHERE token_hash=? AND status<>'unsubscribed'`, tokenHash).Scan(&email)
+	err := s.DB().QueryRow(`SELECT email FROM subscribers WHERE token_hash=? AND status<>'unsubscribed'`, tokenHash).Scan(&email)
 	if err != nil {
 		return "", err
 	}
-	_, err = s.DB.Exec(`UPDATE subscribers SET status='unsubscribed', unsubscribed_at=? WHERE token_hash=?`,
+	_, err = s.DB().Exec(`UPDATE subscribers SET status='unsubscribed', unsubscribed_at=? WHERE token_hash=?`,
 		nowRFC(), tokenHash)
 	return email, err
 }
 
 // ConfirmSubscriberByID lets an admin approve a pending subscription.
 func (s *Store) ConfirmSubscriberByID(id int64) error {
-	_, err := s.DB.Exec(`UPDATE subscribers SET status='confirmed', confirmed_at=?
+	_, err := s.DB().Exec(`UPDATE subscribers SET status='confirmed', confirmed_at=?
 		WHERE id=? AND status='pending'`, nowRFC(), id)
 	return err
 }
 
 func (s *Store) UnsubscribeByID(id int64) error {
-	_, err := s.DB.Exec(`UPDATE subscribers SET status='unsubscribed', unsubscribed_at=? WHERE id=?`,
+	_, err := s.DB().Exec(`UPDATE subscribers SET status='unsubscribed', unsubscribed_at=? WHERE id=?`,
 		nowRFC(), id)
 	return err
 }
 
 func (s *Store) SubscriberByEmail(email string) (*model.Subscriber, error) {
 	var sub model.Subscriber
-	err := s.DB.QueryRow(`SELECT id,email,name,status,created_at,confirmed_at,unsubscribed_at
+	err := s.DB().QueryRow(`SELECT id,email,name,status,created_at,confirmed_at,unsubscribed_at
 		FROM subscribers WHERE email=?`, email).
 		Scan(&sub.ID, &sub.Email, &sub.Name, &sub.Status, &sub.CreatedAt, &sub.ConfirmedAt, &sub.UnsubAt)
 	if err != nil {
@@ -96,7 +96,33 @@ func (s *Store) ListSubscribers(status string, offset, limit int) ([]*model.Subs
 	}
 	q += ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	rows, err := s.DB.Query(q, args...)
+	rows, err := s.DB().Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Subscriber
+	for rows.Next() {
+		var sub model.Subscriber
+		if err := rows.Scan(&sub.ID, &sub.Email, &sub.Name, &sub.Status, &sub.CreatedAt, &sub.ConfirmedAt, &sub.UnsubAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &sub)
+	}
+	return out, rows.Err()
+}
+
+// AllSubscribers returns every subscriber matching status without pagination.
+// It is used by the CSV export, which must not silently truncate large lists.
+func (s *Store) AllSubscribers(status string) ([]*model.Subscriber, error) {
+	q := `SELECT id,email,name,status,created_at,confirmed_at,unsubscribed_at FROM subscribers`
+	var args []any
+	if status != "" {
+		q += ` WHERE status=?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.DB().Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,17 +146,17 @@ func (s *Store) CountSubscribers(status string) (int, error) {
 		args = append(args, status)
 	}
 	var n int
-	err := s.DB.QueryRow(q, args...).Scan(&n)
+	err := s.DB().QueryRow(q, args...).Scan(&n)
 	return n, err
 }
 
 func (s *Store) DeleteSubscriber(id int64) error {
-	_, err := s.DB.Exec(`DELETE FROM subscribers WHERE id=?`, id)
+	_, err := s.DB().Exec(`DELETE FROM subscribers WHERE id=?`, id)
 	return err
 }
 
 func (s *Store) ConfirmedSubscribers() ([]*model.Subscriber, error) {
-	rows, err := s.DB.Query(`SELECT id,email,name,status,created_at,confirmed_at,unsubscribed_at
+	rows, err := s.DB().Query(`SELECT id,email,name,status,created_at,confirmed_at,unsubscribed_at
 		FROM subscribers WHERE status='confirmed' ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -150,7 +176,7 @@ func (s *Store) ConfirmedSubscribers() ([]*model.Subscriber, error) {
 // ---------- newsletters ----------
 
 func (s *Store) CreateNewsletter(subject, md, html string) (int64, error) {
-	res, err := s.DB.Exec(`INSERT INTO newsletters(subject,body_md,body_html,status,created_at)
+	res, err := s.DB().Exec(`INSERT INTO newsletters(subject,body_md,body_html,status,created_at)
 		VALUES(?,?,?,'draft',?)`, subject, md, html, nowRFC())
 	if err != nil {
 		return 0, err
@@ -159,14 +185,14 @@ func (s *Store) CreateNewsletter(subject, md, html string) (int64, error) {
 }
 
 func (s *Store) UpdateNewsletter(id int64, subject, md, html string) error {
-	_, err := s.DB.Exec(`UPDATE newsletters SET subject=?,body_md=?,body_html=? WHERE id=? AND status='draft'`,
+	_, err := s.DB().Exec(`UPDATE newsletters SET subject=?,body_md=?,body_html=? WHERE id=? AND status='draft'`,
 		subject, md, html, id)
 	return err
 }
 
 func (s *Store) NewsletterByID(id int64) (*model.Newsletter, error) {
 	var n model.Newsletter
-	err := s.DB.QueryRow(`SELECT id,subject,body_md,body_html,status,created_at,sent_at,recipients,failures
+	err := s.DB().QueryRow(`SELECT id,subject,body_md,body_html,status,created_at,sent_at,recipients,failures
 		FROM newsletters WHERE id=?`, id).
 		Scan(&n.ID, &n.Subject, &n.BodyMD, &n.BodyHTML, &n.Status, &n.CreatedAt, &n.SentAt, &n.Recipients, &n.Failures)
 	if err != nil {
@@ -177,7 +203,7 @@ func (s *Store) NewsletterByID(id int64) (*model.Newsletter, error) {
 
 func (s *Store) ListNewsletters(offset, limit int) ([]*model.Newsletter, error) {
 	offset, limit = pageArgs(offset, limit)
-	rows, err := s.DB.Query(`SELECT id,subject,body_md,body_html,status,created_at,sent_at,recipients,failures
+	rows, err := s.DB().Query(`SELECT id,subject,body_md,body_html,status,created_at,sent_at,recipients,failures
 		FROM newsletters ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
@@ -195,7 +221,7 @@ func (s *Store) ListNewsletters(offset, limit int) ([]*model.Newsletter, error) 
 }
 
 func (s *Store) MarkNewsletterSending(id int64) (bool, error) {
-	res, err := s.DB.Exec(`UPDATE newsletters SET status='sending' WHERE id=? AND status='draft'`, id)
+	res, err := s.DB().Exec(`UPDATE newsletters SET status='sending' WHERE id=? AND status='draft'`, id)
 	if err != nil {
 		return false, err
 	}
@@ -204,25 +230,25 @@ func (s *Store) MarkNewsletterSending(id int64) (bool, error) {
 }
 
 func (s *Store) MarkNewsletterSent(id int64, recipients, failures int) error {
-	_, err := s.DB.Exec(`UPDATE newsletters SET status='sent', sent_at=?, recipients=?, failures=? WHERE id=?`,
+	_, err := s.DB().Exec(`UPDATE newsletters SET status='sent', sent_at=?, recipients=?, failures=? WHERE id=?`,
 		nowRFC(), recipients, failures, id)
 	return err
 }
 
 func (s *Store) ResetNewsletterSending() error {
-	_, err := s.DB.Exec(`UPDATE newsletters SET status='draft' WHERE status='sending'`)
+	_, err := s.DB().Exec(`UPDATE newsletters SET status='draft' WHERE status='sending'`)
 	return err
 }
 
 func (s *Store) DeleteNewsletter(id int64) error {
-	_, err := s.DB.Exec(`DELETE FROM newsletters WHERE id=? AND status<>'sending'`, id)
+	_, err := s.DB().Exec(`DELETE FROM newsletters WHERE id=? AND status<>'sending'`, id)
 	return err
 }
 
 // ---------- media ----------
 
 func (s *Store) CreateMedia(m *model.Media) (int64, error) {
-	res, err := s.DB.Exec(`INSERT INTO media(uploader_id,filename,path,mime,size,created_at)
+	res, err := s.DB().Exec(`INSERT INTO media(uploader_id,filename,path,mime,size,created_at)
 		VALUES(?,?,?,?,?,?)`, m.UploaderID, m.Filename, m.Path, m.MIME, m.Size, nowRFC())
 	if err != nil {
 		return 0, err
@@ -232,7 +258,7 @@ func (s *Store) CreateMedia(m *model.Media) (int64, error) {
 
 func (s *Store) MediaByID(id int64) (*model.Media, error) {
 	var m model.Media
-	err := s.DB.QueryRow(`SELECT id,COALESCE(uploader_id,0),filename,path,mime,size,created_at FROM media WHERE id=?`, id).
+	err := s.DB().QueryRow(`SELECT id,COALESCE(uploader_id,0),filename,path,mime,size,created_at FROM media WHERE id=?`, id).
 		Scan(&m.ID, &m.UploaderID, &m.Filename, &m.Path, &m.MIME, &m.Size, &m.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -242,7 +268,7 @@ func (s *Store) MediaByID(id int64) (*model.Media, error) {
 
 func (s *Store) ListMedia(offset, limit int) ([]*model.Media, error) {
 	offset, limit = pageArgs(offset, limit)
-	rows, err := s.DB.Query(`SELECT m.id,COALESCE(m.uploader_id,0),m.filename,m.path,m.mime,m.size,m.created_at,
+	rows, err := s.DB().Query(`SELECT m.id,COALESCE(m.uploader_id,0),m.filename,m.path,m.mime,m.size,m.created_at,
 		COALESCE(NULLIF(u.display_name,''),u.username,'')
 		FROM media m LEFT JOIN users u ON u.id=m.uploader_id ORDER BY m.id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
@@ -262,7 +288,7 @@ func (s *Store) ListMedia(offset, limit int) ([]*model.Media, error) {
 
 func (s *Store) ListMediaByUploader(uploaderID int64, offset, limit int) ([]*model.Media, error) {
 	offset, limit = pageArgs(offset, limit)
-	rows, err := s.DB.Query(`SELECT m.id,COALESCE(m.uploader_id,0),m.filename,m.path,m.mime,m.size,m.created_at,
+	rows, err := s.DB().Query(`SELECT m.id,COALESCE(m.uploader_id,0),m.filename,m.path,m.mime,m.size,m.created_at,
 		COALESCE(NULLIF(u.display_name,''),u.username,'')
 		FROM media m LEFT JOIN users u ON u.id=m.uploader_id
 		WHERE m.uploader_id=? ORDER BY m.id DESC LIMIT ? OFFSET ?`, uploaderID, limit, offset)
@@ -283,7 +309,7 @@ func (s *Store) ListMediaByUploader(uploaderID int64, offset, limit int) ([]*mod
 
 func (s *Store) CountMediaByUploader(uploaderID int64) (int, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM media WHERE uploader_id=?`, uploaderID).Scan(&n)
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM media WHERE uploader_id=?`, uploaderID).Scan(&n)
 	return n, err
 }
 
@@ -292,7 +318,7 @@ func (s *Store) DeleteMedia(id int64) (*model.Media, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.DB.Exec(`DELETE FROM media WHERE id=?`, id); err != nil {
+	if _, err := s.DB().Exec(`DELETE FROM media WHERE id=?`, id); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -302,25 +328,25 @@ func (s *Store) DeleteMedia(id int64) (*model.Media, error) {
 
 // FollowBlog subscribes a user to a blog's new posts.
 func (s *Store) FollowBlog(userID, blogID int64) error {
-	_, err := s.DB.Exec(`INSERT OR IGNORE INTO blog_follows(user_id,blog_id,created_at)
+	_, err := s.DB().Exec(`INSERT OR IGNORE INTO blog_follows(user_id,blog_id,created_at)
 		VALUES(?,?,?)`, userID, blogID, nowRFC())
 	return err
 }
 
 func (s *Store) UnfollowBlog(userID, blogID int64) error {
-	_, err := s.DB.Exec(`DELETE FROM blog_follows WHERE user_id=? AND blog_id=?`, userID, blogID)
+	_, err := s.DB().Exec(`DELETE FROM blog_follows WHERE user_id=? AND blog_id=?`, userID, blogID)
 	return err
 }
 
 func (s *Store) IsFollowing(userID, blogID int64) (bool, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM blog_follows WHERE user_id=? AND blog_id=?`,
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM blog_follows WHERE user_id=? AND blog_id=?`,
 		userID, blogID).Scan(&n)
 	return n > 0, err
 }
 
 func (s *Store) FollowedBlogIDs(userID int64) ([]int64, error) {
-	rows, err := s.DB.Query(`SELECT blog_id FROM blog_follows WHERE user_id=? ORDER BY created_at DESC`, userID)
+	rows, err := s.DB().Query(`SELECT blog_id FROM blog_follows WHERE user_id=? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +364,7 @@ func (s *Store) FollowedBlogIDs(userID int64) ([]int64, error) {
 
 // ListFollowedBlogs returns the blogs a user follows, newest follow first.
 func (s *Store) ListFollowedBlogs(userID int64) ([]*model.Blog, error) {
-	rows, err := s.DB.Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
+	rows, err := s.DB().Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
 		JOIN blog_follows f ON f.blog_id=b.id WHERE f.user_id=? ORDER BY f.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -360,7 +386,7 @@ func (s *Store) ListPopularBlogs(limit int) ([]*model.Blog, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 6
 	}
-	rows, err := s.DB.Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
+	rows, err := s.DB().Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
 		WHERE EXISTS (SELECT 1 FROM posts p WHERE p.blog_id=b.id AND p.status='published')
 		ORDER BY (SELECT COUNT(*) FROM blog_follows f WHERE f.blog_id=b.id) DESC,
 			(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published') DESC,
@@ -383,7 +409,7 @@ func (s *Store) ListPopularBlogs(limit int) ([]*model.Blog, error) {
 // ---------- ActivityPub ----------
 
 func (s *Store) SaveFollower(f *model.Follower) error {
-	_, err := s.DB.Exec(`INSERT INTO ap_followers(blog_id,actor_id,inbox,shared_inbox,follow_id,created_at)
+	_, err := s.DB().Exec(`INSERT INTO ap_followers(blog_id,actor_id,inbox,shared_inbox,follow_id,created_at)
 		VALUES(?,?,?,?,?,?)
 		ON CONFLICT(blog_id,actor_id) DO UPDATE SET inbox=excluded.inbox,
 		shared_inbox=excluded.shared_inbox, follow_id=excluded.follow_id`,
@@ -392,17 +418,17 @@ func (s *Store) SaveFollower(f *model.Follower) error {
 }
 
 func (s *Store) DeleteFollower(blogID int64, actorID string) error {
-	_, err := s.DB.Exec(`DELETE FROM ap_followers WHERE blog_id=? AND actor_id=?`, blogID, actorID)
+	_, err := s.DB().Exec(`DELETE FROM ap_followers WHERE blog_id=? AND actor_id=?`, blogID, actorID)
 	return err
 }
 
 func (s *Store) DeleteFollowerEverywhere(actorID string) error {
-	_, err := s.DB.Exec(`DELETE FROM ap_followers WHERE actor_id=?`, actorID)
+	_, err := s.DB().Exec(`DELETE FROM ap_followers WHERE actor_id=?`, actorID)
 	return err
 }
 
 func (s *Store) Followers(blogID int64) ([]*model.Follower, error) {
-	rows, err := s.DB.Query(`SELECT id,blog_id,actor_id,inbox,shared_inbox,follow_id,created_at
+	rows, err := s.DB().Query(`SELECT id,blog_id,actor_id,inbox,shared_inbox,follow_id,created_at
 		FROM ap_followers WHERE blog_id=? ORDER BY id`, blogID)
 	if err != nil {
 		return nil, err
@@ -421,12 +447,14 @@ func (s *Store) Followers(blogID int64) ([]*model.Follower, error) {
 
 func (s *Store) CountFollowers(blogID int64) (int, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM ap_followers WHERE blog_id=?`, blogID).Scan(&n)
+	err := s.DB().QueryRow(`SELECT
+		(SELECT COUNT(*) FROM ap_followers WHERE blog_id=?) +
+		(SELECT COUNT(*) FROM blog_follows WHERE blog_id=?)`, blogID, blogID).Scan(&n)
 	return n, err
 }
 
 func (s *Store) EnqueueDelivery(blogID int64, inbox, activity string) error {
-	_, err := s.DB.Exec(`INSERT INTO ap_queue(blog_id,inbox,activity,attempts,next_at,created_at)
+	_, err := s.DB().Exec(`INSERT INTO ap_queue(blog_id,inbox,activity,attempts,next_at,created_at)
 		VALUES(?,?,?,0,?,?)`, blogID, inbox, activity, nowRFC(), nowRFC())
 	return err
 }
@@ -435,7 +463,7 @@ func (s *Store) DueDeliveries(limit int) ([]*model.Delivery, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.DB.Query(`SELECT id,blog_id,inbox,activity,attempts,next_at,last_error
+	rows, err := s.DB().Query(`SELECT id,blog_id,inbox,activity,attempts,next_at,last_error
 		FROM ap_queue WHERE next_at <= ? ORDER BY id LIMIT ?`, nowRFC(), limit)
 	if err != nil {
 		return nil, err
@@ -453,19 +481,19 @@ func (s *Store) DueDeliveries(limit int) ([]*model.Delivery, error) {
 }
 
 func (s *Store) DeleteDelivery(id int64) error {
-	_, err := s.DB.Exec(`DELETE FROM ap_queue WHERE id=?`, id)
+	_, err := s.DB().Exec(`DELETE FROM ap_queue WHERE id=?`, id)
 	return err
 }
 
 func (s *Store) RetryDelivery(id int64, attempts int, lastErr string, delay time.Duration) error {
-	_, err := s.DB.Exec(`UPDATE ap_queue SET attempts=?, last_error=?, next_at=? WHERE id=?`,
+	_, err := s.DB().Exec(`UPDATE ap_queue SET attempts=?, last_error=?, next_at=? WHERE id=?`,
 		attempts, lastErr, futureRFC(delay), id)
 	return err
 }
 
 // LogInbox stores an inbound activity and reports whether it was new.
 func (s *Store) LogInbox(blogID int64, activityID, actorID, typ, payload string) (bool, error) {
-	res, err := s.DB.Exec(`INSERT OR IGNORE INTO ap_inbox(blog_id,activity_id,actor_id,type,payload,created_at)
+	res, err := s.DB().Exec(`INSERT OR IGNORE INTO ap_inbox(blog_id,activity_id,actor_id,type,payload,created_at)
 		VALUES(?,?,?,?,?,?)`, blogID, activityID, actorID, typ, payload, nowRFC())
 	if err != nil {
 		return false, err

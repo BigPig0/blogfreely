@@ -30,9 +30,8 @@ var historyMu sync.Mutex
 
 func (a *App) historyPath() string { return filepath.Join(a.cfg.DataDir, historyFile) }
 
-func (a *App) readHistory() []HistoryEntry {
-	historyMu.Lock()
-	defer historyMu.Unlock()
+// loadHistoryLocked reads the history file; the caller holds historyMu.
+func (a *App) loadHistoryLocked() []HistoryEntry {
 	data, err := os.ReadFile(a.historyPath())
 	if err != nil {
 		return nil
@@ -44,9 +43,19 @@ func (a *App) readHistory() []HistoryEntry {
 	return entries
 }
 
-func (a *App) writeHistory(entries []HistoryEntry) {
+func (a *App) readHistory() []HistoryEntry {
 	historyMu.Lock()
 	defer historyMu.Unlock()
+	return a.loadHistoryLocked()
+}
+
+// updateHistory applies fn to the history under one lock so concurrent
+// writers (HTTP handlers and background sync jobs) cannot lose entries, then
+// publishes the trimmed result atomically.
+func (a *App) updateHistory(fn func([]HistoryEntry) []HistoryEntry) {
+	historyMu.Lock()
+	defer historyMu.Unlock()
+	entries := fn(a.loadHistoryLocked())
 	if len(entries) > historyLimit {
 		entries = entries[len(entries)-historyLimit:]
 	}
@@ -54,15 +63,15 @@ func (a *App) writeHistory(entries []HistoryEntry) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(a.cfg.DataDir, 0o750)
-	_ = os.WriteFile(a.historyPath(), data, 0o600)
+	_ = writeFileAtomic(a.historyPath(), data, 0o600)
 }
 
 // recordSync appends one history entry.
 func (a *App) recordSync(kind, message string) {
-	entries := a.readHistory()
-	entries = append(entries, HistoryEntry{Time: time.Now().UTC(), Kind: kind, Message: message})
-	a.writeHistory(entries)
+	entry := HistoryEntry{Time: time.Now().UTC(), Kind: kind, Message: message}
+	a.updateHistory(func(entries []HistoryEntry) []HistoryEntry {
+		return append(entries, entry)
+	})
 }
 
 // mergeHistory appends entries that are not present yet (the remote site's
@@ -71,20 +80,21 @@ func (a *App) mergeHistory(incoming []HistoryEntry) {
 	if len(incoming) == 0 {
 		return
 	}
-	entries := a.readHistory()
-	seen := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		seen[e.Time.Format(time.RFC3339Nano)+"|"+e.Kind+"|"+e.Message] = true
-	}
-	for _, e := range incoming {
-		key := e.Time.Format(time.RFC3339Nano) + "|" + e.Kind + "|" + e.Message
-		if seen[key] {
-			continue
+	a.updateHistory(func(entries []HistoryEntry) []HistoryEntry {
+		seen := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			seen[e.Time.Format(time.RFC3339Nano)+"|"+e.Kind+"|"+e.Message] = true
 		}
-		seen[key] = true
-		entries = append(entries, e)
-	}
-	a.writeHistory(entries)
+		for _, e := range incoming {
+			key := e.Time.Format(time.RFC3339Nano) + "|" + e.Kind + "|" + e.Message
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			entries = append(entries, e)
+		}
+		return entries
+	})
 }
 
 // recentHistory returns the newest entries first for the admin page.

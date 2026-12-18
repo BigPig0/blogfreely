@@ -817,7 +817,7 @@ func TestGuestLinkFarmIsHeldForReview(t *testing.T) {
 		t.Fatalf("comment status = %d: %s", resp.StatusCode, body)
 	}
 	var status string
-	if err := site.store.DB.QueryRow(`SELECT status FROM comments WHERE post_id=?`, id).Scan(&status); err != nil {
+	if err := site.store.DB().QueryRow(`SELECT status FROM comments WHERE post_id=?`, id).Scan(&status); err != nil {
 		t.Fatal(err)
 	}
 	if status != "spam" {
@@ -859,7 +859,7 @@ func TestDuplicateGuestCommentIsIgnored(t *testing.T) {
 		}
 	}
 	var n int
-	if err := site.store.DB.QueryRow(`SELECT COUNT(*) FROM comments WHERE post_id=?`, id).Scan(&n); err != nil {
+	if err := site.store.DB().QueryRow(`SELECT COUNT(*) FROM comments WHERE post_id=?`, id).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {

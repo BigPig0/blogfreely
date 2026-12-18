@@ -16,7 +16,7 @@
     <div class="article-body">{{safeHTML .Post.ContentHTML}}</div>
     {{if .Post.Tags}}
     <div class="tag-list article-tags">
-      {{range .Post.Tags}}<a class="tag" href="/{{$.Blog.Alias}}/tag/{{.}}">{{.}}</a>{{end}}
+      {{range .Post.Tags}}<a class="tag" href="/{{$.Blog.Alias}}/tag/{{tagSlug .}}">{{.}}</a>{{end}}
     </div>
     {{end}}
     <div class="article-foot">

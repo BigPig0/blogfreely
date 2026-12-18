@@ -276,7 +276,7 @@ func (a *App) blogArchive(w http.ResponseWriter, r *http.Request) {
 	const per = 50
 	posts, _ := a.store.ListPosts(blog.ID, "published", 0, (page-1)*per, per)
 	total, _ := a.store.CountPosts(blog.ID, "published", 0)
-	years, _ := a.store.PublishedYears()
+	years, _ := a.store.PublishedYearsForBlog(blog.ID)
 	a.render(w, r, 200, "archive", &Page{
 		Title:      a.i18n.T(currentLang(r), "nav.archive") + " — " + blog.Title,
 		Blog:       blog,
@@ -295,6 +295,10 @@ func (a *App) tagPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	total, _ := a.store.CountPostsByTag(0, slug)
+	if total == 0 {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
 	a.render(w, r, 200, "tag", &Page{
 		Title:      "#" + slug + " — " + a.siteName(),
 		Posts:      posts,
@@ -314,6 +318,10 @@ func (a *App) blogTag(w http.ResponseWriter, r *http.Request) {
 	page := pageParam(r)
 	posts, _ := a.store.PostsByTag(blog.ID, slug, (page-1)*postsPerPage, postsPerPage)
 	total, _ := a.store.CountPostsByTag(blog.ID, slug)
+	if total == 0 {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
 	a.render(w, r, 200, "tag", &Page{
 		Title:      "#" + slug + " — " + blog.Title,
 		Blog:       blog,

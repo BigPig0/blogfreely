@@ -135,8 +135,8 @@ func (a *App) notifyComment(post *model.Post, c *model.Comment) {
 	}
 	link := a.abs("/" + post.BlogAlias + "/" + post.Slug + "#comment-" + strconv.FormatInt(c.ID, 10))
 	subject := "New comment on " + post.Title
-	body := fmt.Sprintf("<p><strong>%s</strong> commented on <a href=%q>%s</a>:</p><blockquote>%s</blockquote>",
-		templateEscape(c.AuthorName), link, templateEscape(post.Title), c.Content)
+	body := fmt.Sprintf("<p><strong>%s</strong> commented on <a href=\"%s\">%s</a>:</p><blockquote>%s</blockquote>",
+		templateEscape(c.AuthorName), templateEscape(link), templateEscape(post.Title), c.Content)
 	text := c.AuthorName + " commented on " + post.Title + "\n" + link
 	go func() {
 		if err := a.mail.Send(author.Email, subject, body, text, nil); err != nil {
