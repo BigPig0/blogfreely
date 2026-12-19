@@ -353,8 +353,8 @@ func (a *App) adminSyncPush(w http.ResponseWriter, r *http.Request) {
 
 // adminRestoreMode toggles restore mode. Enabling it generates a restore
 // token: the backup site enters that token (with this site's address) to
-// push a restore. Applying a snapshot replaces this site's database, which
-// turns restore mode off again.
+// push a restore. Restore mode is local operational state and stays on
+// until the administrator turns it off explicitly.
 // setModeKey applies an on/off/refresh action to a mode flag plus its
 // single key: on generates a key when none exists, refresh always rotates
 // it, off disables the mode and clears the key.
@@ -526,8 +526,8 @@ func (a *App) hotSwapFromImport(staged string) error {
 
 // importGate exposes the import API while restore mode is on. Requests are
 // authenticated with the restore token (or an administrator API token of
-// this site). Applying a snapshot turns restore mode off automatically by
-// replacing the settings table with the backup's.
+// this site). Restore mode stays on after a snapshot is applied so the
+// operator must close it explicitly.
 func (a *App) importGate(w http.ResponseWriter, r *http.Request) {
 	cfg := a.readSyncConfig()
 	if !cfg.RestoreMode {

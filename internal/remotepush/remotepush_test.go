@@ -1,6 +1,8 @@
 package remotepush
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http/httptest"
@@ -218,5 +220,81 @@ func TestPushFromOpenDBIncludesWALTransactions(t *testing.T) {
 	}
 	if v2 != "works" {
 		t.Fatalf("second push value = %q", v2)
+	}
+}
+
+type tarEntry struct {
+	name string
+	body string
+}
+
+func buildTestTar(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{
+			Name: e.name, Mode: 0o600, Size: int64(len(e.body)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractTarConfinesAndRejectsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	media := filepath.Join(root, "media")
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	n, err := extractTar(bytes.NewReader(buildTestTar(t, []tarEntry{{"ok/a.txt", "hello"}})), media)
+	if err != nil || n != 1 {
+		t.Fatalf("normal extract: n=%d err=%v", n, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(media, "ok", "a.txt")); err != nil || string(got) != "hello" {
+		t.Fatalf("extracted file = %q, %v", got, err)
+	}
+
+	for _, bad := range []string{"../escape.txt", "/abs.txt", "a//b.txt", "a/./b.txt", `a\\b.txt`} {
+		if _, err := extractTar(bytes.NewReader(buildTestTar(t, []tarEntry{{bad, "bad"}})), media); err == nil {
+			t.Fatalf("unsafe entry %q was accepted", bad)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "escape.txt")); !os.IsNotExist(err) {
+		t.Fatalf("traversal wrote outside media dir: %v", err)
+	}
+
+	// A symlinked directory already inside media/ must not be followed.
+	if err := os.Symlink(outside, filepath.Join(media, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractTar(bytes.NewReader(buildTestTar(t, []tarEntry{{"linkdir/evil.txt", "bad"}})), media); err == nil {
+		t.Fatal("symlinked directory entry was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "evil.txt")); !os.IsNotExist(err) {
+		t.Fatalf("extraction followed a symlink outside media dir: %v", err)
+	}
+
+	// A symlinked file destination must not be overwritten through the link.
+	target := filepath.Join(outside, "target.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(media, "replace.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractTar(bytes.NewReader(buildTestTar(t, []tarEntry{{"replace.txt", "overwrite"}})), media); err == nil {
+		t.Fatal("symlinked file destination was accepted")
+	}
+	if got, _ := os.ReadFile(target); string(got) != "keep" {
+		t.Fatalf("symlink target was overwritten: %q", got)
 	}
 }

@@ -218,6 +218,12 @@ func downloadOnce(ctx context.Context, client *http.Client, url, token, path str
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return "", 0, err
 		}
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
+		// The partial file is larger than (or otherwise incompatible with)
+		// the remote snapshot, which usually means the remote changed. Drop
+		// it and retry from zero instead of failing forever.
+		_ = os.Remove(path)
+		return "", 0, errors.New("range reset: partial snapshot did not match remote object")
 	default:
 		return "", 0, fmt.Errorf("status %s", resp.Status)
 	}
@@ -327,6 +333,15 @@ func pullMediaIncremental(ctx context.Context, client *http.Client, base, token,
 		return 0, err
 	}
 
+	expected := make(map[string]bool, len(payload.Files))
+	for _, entry := range payload.Files {
+		// Validate every remote path before touching anything, so a bad
+		// inventory entry cannot lead to partial updates or deletion.
+		if _, err := mediaDestination(mediaDir, entry.Path); err != nil {
+			return 0, err
+		}
+		expected[entry.Path] = true
+	}
 	downloaded := 0
 	for _, entry := range payload.Files {
 		if local[entry.Path] == entry.SHA256 {
@@ -337,10 +352,55 @@ func pullMediaIncremental(ctx context.Context, client *http.Client, base, token,
 		}
 		downloaded++
 	}
-	if downloaded > 0 {
-		log.Info("media updated", "files", downloaded)
+	// Mirror deletions: files that no longer exist in the remote inventory
+	// must disappear locally as well, otherwise a promoted replica keeps
+	// serving media that was deleted on the primary. Ignore hidden files and
+	// in-progress partial downloads.
+	removed := 0
+	for rel := range local {
+		if expected[rel] {
+			continue
+		}
+		if strings.HasPrefix(rel, ".") || strings.Contains("/"+rel, "/.") || strings.HasSuffix(rel, ".part") {
+			continue
+		}
+		dest, err := mediaDestination(mediaDir, rel)
+		if err != nil {
+			continue
+		}
+		if err := os.Remove(dest); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return downloaded, err
+		}
+		removed++
+	}
+	if removed > 0 {
+		removeEmptyDirs(mediaDir)
+	}
+	if downloaded > 0 || removed > 0 {
+		log.Info("media updated", "files", downloaded, "removed", removed)
 	}
 	return downloaded, nil
+}
+
+// removeEmptyDirs deletes empty subdirectories below root, deepest first.
+// Errors are ignored; leftover empty directories are harmless.
+func removeEmptyDirs(root string) {
+	var dirs []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && p != root {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
 }
 
 // downloadMediaFile fetches a single media file with range resume, writing

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -371,23 +370,29 @@ func safeSnippet(s string) string {
 
 func (a *App) media(w http.ResponseWriter, r *http.Request) {
 	rel := r.PathValue("path")
-	if rel == "" || strings.Contains(rel, "\x00") {
+	full, err := confinedMediaPath(a.cfg.MediaDir(), rel)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 		return
 	}
-	clean := filepath.Clean("/" + rel)
-	if strings.Contains(clean, "..") {
+	f, err := os.Open(full)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 		return
 	}
-	full := filepath.Join(a.cfg.MediaDir(), clean)
-	root, _ := filepath.Abs(a.cfg.MediaDir())
-	abs, err := filepath.Abs(full)
-	if err != nil || !strings.HasPrefix(abs, root+string(os.PathSeparator)) {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 		return
 	}
+	// Only successful, existing media gets the long-lived immutable cache
+	// header; missing files or rejected paths must never be cached for a
+	// month by browsers or CDNs.
 	w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	http.ServeFile(w, r, abs)
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }

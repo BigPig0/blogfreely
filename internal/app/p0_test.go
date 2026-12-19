@@ -295,3 +295,45 @@ func TestExportMediaConfinedAndRejectsSymlinks(t *testing.T) {
 		t.Fatalf("symlink export status = %d, want 400", resp.StatusCode)
 	}
 }
+
+func TestMediaHandlerConfinesAndCaches(t *testing.T) {
+	site := newTestSite(t)
+	media := site.app.cfg.MediaDir()
+	if err := os.MkdirAll(media, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(media, "ok.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(media, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := site.get(t, "/media/ok.txt")
+	if resp.StatusCode != http.StatusOK || body != "hello" {
+		t.Fatalf("media response = %d %q", resp.StatusCode, body)
+	}
+	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("existing media Cache-Control = %q", cc)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("existing media CSP = %q", csp)
+	}
+
+	for _, path := range []string{"/media/missing.txt", "/media/link.txt"} {
+		resp, body := site.get(t, path)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404", path, resp.StatusCode)
+		}
+		if strings.Contains(body, "secret") {
+			t.Fatalf("%s leaked outside content", path)
+		}
+		if cc := resp.Header.Get("Cache-Control"); strings.Contains(cc, "immutable") || !strings.Contains(cc, "no-store") {
+			t.Fatalf("%s Cache-Control = %q, want no-store without immutable", path, cc)
+		}
+	}
+}

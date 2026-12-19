@@ -12,6 +12,7 @@ package remotepush
 import (
 	"archive/tar"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -129,7 +129,7 @@ func (rc *Receiver) authorized(r *http.Request) bool {
 		return false
 	}
 	sum := sha256.Sum256([]byte(token))
-	if hex.EncodeToString(sum[:]) == rc.secret {
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(rc.secret)) == 1 {
 		return true
 	}
 	// Fall back to the restored database's admin tokens, if it exists.
@@ -437,8 +437,17 @@ func mediaInventory(root string) ([]InventoryFile, error) {
 }
 
 // extractTar unpacks a tar of media files below mediaDir. Only plain
-// regular files are extracted and every name is confined to mediaDir.
+// regular files are extracted; names are confined to mediaDir and existing
+// symlinked components are rejected so extraction can never write outside
+// the media directory.
 func extractTar(r io.Reader, mediaDir string) (int, error) {
+	root, err := filepath.Abs(mediaDir)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		return 0, err
+	}
 	tr := tar.NewReader(r)
 	count := 0
 	for {
@@ -452,18 +461,29 @@ func extractTar(r io.Reader, mediaDir string) (int, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		name := path.Clean("/" + hdr.Name)
-		if name == "/" {
-			continue
+		name := hdr.Name
+		if name == "" || strings.ContainsAny(name, "\\\x00") || strings.HasPrefix(name, "/") {
+			return count, fmt.Errorf("invalid media entry: %q", hdr.Name)
 		}
-		dest := filepath.Join(mediaDir, filepath.FromSlash(strings.TrimPrefix(name, "/")))
-		if !strings.HasPrefix(dest, filepath.Clean(mediaDir)+string(os.PathSeparator)) {
+		for _, part := range strings.Split(name, "/") {
+			if part == "" || part == "." || part == ".." {
+				return count, fmt.Errorf("entry escapes media dir: %s", hdr.Name)
+			}
+		}
+		rel := filepath.FromSlash(name)
+		dest := filepath.Join(root, rel)
+		if !strings.HasPrefix(dest, root+string(os.PathSeparator)) {
 			return count, fmt.Errorf("entry escapes media dir: %s", hdr.Name)
 		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		if err := ensureMediaParents(root, filepath.Dir(rel)); err != nil {
 			return count, err
 		}
-		f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777)|0o600)
+		if info, err := os.Lstat(dest); err == nil && !info.Mode().IsRegular() {
+			return count, fmt.Errorf("media destination is not a regular file: %s", hdr.Name)
+		} else if err != nil && !os.IsNotExist(err) {
+			return count, err
+		}
+		f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 		if err != nil {
 			return count, err
 		}
@@ -476,6 +496,35 @@ func extractTar(r io.Reader, mediaDir string) (int, error) {
 		}
 		count++
 	}
+}
+
+// ensureMediaParents creates the directories below root needed for rel and
+// rejects any existing component that is a symlink or not a directory.
+func ensureMediaParents(root, rel string) error {
+	if rel == "." || rel == "" {
+		return nil
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("invalid media directory path")
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			if err := os.Mkdir(cur, 0o750); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("media path component is not a directory")
+		}
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

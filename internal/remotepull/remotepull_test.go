@@ -46,6 +46,7 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	remoteNames := []string{"hello.txt", "sub/pic.txt"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/export/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
@@ -93,7 +94,7 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 			return
 		}
 		files := []map[string]any{}
-		for _, name := range []string{"hello.txt", "sub/pic.txt"} {
+		for _, name := range remoteNames {
 			content, err := os.ReadFile(filepath.Join(srcDir, "media", filepath.FromSlash(name)))
 			if err != nil {
 				t.Errorf("read media: %v", err)
@@ -130,7 +131,7 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		}
 		tw := tar.NewWriter(w)
 		defer tw.Close()
-		for _, name := range []string{"hello.txt", "sub/pic.txt"} {
+		for _, name := range remoteNames {
 			content, err := os.ReadFile(filepath.Join(srcDir, "media", filepath.FromSlash(name)))
 			if err != nil {
 				t.Errorf("read media: %v", err)
@@ -160,6 +161,16 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		MediaDir: filepath.Join(tgt, "data", "media"),
 	}
 
+	if err := os.MkdirAll(filepath.Join(o.MediaDir, "old"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(o.MediaDir, "stale.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(o.MediaDir, "old", "orphan.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	res, err := Pull(context.Background(), o, slog.Default())
 	if err != nil {
 		t.Fatalf("pull: %v", err)
@@ -187,6 +198,11 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(o.MediaDir, "sub", "pic.txt")); err != nil || string(got) != "pic" {
 		t.Fatalf("media content: %q, %v", got, err)
 	}
+	for _, stale := range []string{"stale.txt", filepath.Join("old", "orphan.txt")} {
+		if _, err := os.Stat(filepath.Join(o.MediaDir, stale)); !os.IsNotExist(err) {
+			t.Fatalf("stale media %s was not removed: %v", stale, err)
+		}
+	}
 
 	res2, err := Pull(context.Background(), o, slog.Default())
 	if err != nil {
@@ -196,11 +212,59 @@ func TestPullAppliesSnapshotAndMedia(t *testing.T) {
 		t.Fatalf("second pull rewrote an identical database")
 	}
 
+	// Deleting a file on the remote must remove it locally on the next pull.
+	remoteNames = []string{"hello.txt"}
+	if _, err := Pull(context.Background(), o, slog.Default()); err != nil {
+		t.Fatalf("third pull: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(o.MediaDir, "sub", "pic.txt")); !os.IsNotExist(err) {
+		t.Fatalf("remote-deleted media still exists locally: %v", err)
+	}
+
 	if _, err := Pull(context.Background(), Options{
 		BaseURL: srv.URL, Token: "wrong",
 		DataDir: o.DataDir, DBPath: o.DBPath, MediaDir: o.MediaDir,
 	}, slog.Default()); err == nil {
 		t.Fatalf("pull with a wrong token succeeded")
+	}
+}
+
+func TestDownloadResetsOversizedPartialOn416(t *testing.T) {
+	content := []byte("fresh snapshot bytes")
+	sum := sha256.Sum256(content)
+	wantSHA := hex.EncodeToString(sum[:])
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("X-Snapshot-SHA256", wantSHA)
+		w.Header().Set("Content-Length", fmt.Sprint(len(content)))
+		_, _ = w.Write(content)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "pull-snapshot.part")
+	if err := os.WriteFile(path, []byte("a stale partial file that is much larger"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	sha, size, err := downloadResumable(context.Background(), client, srv.URL, "tok", path, slog.Default())
+	if err != nil {
+		t.Fatalf("download after 416: %v", err)
+	}
+	if sha != wantSHA || size != int64(len(content)) {
+		t.Fatalf("download = %q %d, want %q %d", sha, size, wantSHA, len(content))
+	}
+	if requests < 2 {
+		t.Fatalf("expected a retry after 416, got %d request(s)", requests)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(content) {
+		t.Fatalf("downloaded bytes = %q, %v", got, err)
 	}
 }
 
