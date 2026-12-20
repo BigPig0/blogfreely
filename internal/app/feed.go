@@ -16,7 +16,7 @@ func (a *App) siteFeed(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
-	a.writeFeed(w, a.siteName(), a.siteDescription(), a.abs("/feed.xml"), a.abs("/"), posts)
+	a.writeFeed(w, r, a.siteName(), a.siteDescription(), a.abs("/feed.xml"), a.abs("/"), posts)
 }
 
 func (a *App) blogFeed(w http.ResponseWriter, r *http.Request) {
@@ -26,11 +26,11 @@ func (a *App) blogFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	posts, _ := a.store.ListPosts(blog.ID, "published", 0, 0, 30)
-	a.writeFeed(w, blog.Title, blog.Description, a.abs("/"+blog.Alias+"/feed/"),
+	a.writeFeed(w, r, blog.Title, blog.Description, a.abs("/"+blog.Alias+"/feed/"),
 		a.abs("/"+blog.Alias+"/"), posts)
 }
 
-func (a *App) writeFeed(w http.ResponseWriter, title, desc, self, link string, posts []*model.Post) {
+func (a *App) writeFeed(w http.ResponseWriter, r *http.Request, title, desc, self, link string, posts []*model.Post) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">` + "\n")
@@ -73,9 +73,18 @@ func (a *App) writeFeed(w http.ResponseWriter, title, desc, self, link string, p
 		b.WriteString("</item>\n")
 	}
 	b.WriteString("</channel>\n</rss>\n")
-	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
-	_, _ = w.Write([]byte(b.String()))
+	body := []byte(b.String())
+	etag := contentETag(body)
+	h := w.Header()
+	h.Set("Content-Type", "application/rss+xml; charset=utf-8")
+	h.Set("Cache-Control", "public, max-age=300, s-maxage=300")
+	h.Set("Vary", "Cookie")
+	h.Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 func xmlEscape(s string) string { return html.EscapeString(s) }
@@ -101,7 +110,6 @@ func (a *App) sitemap(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
@@ -122,5 +130,16 @@ func (a *App) sitemap(w http.ResponseWriter, r *http.Request) {
 		writeURL(a.abs("/"+p.BlogAlias+"/"+p.Slug), p.UpdatedAt)
 	}
 	b.WriteString("</urlset>\n")
-	_, _ = w.Write([]byte(b.String()))
+	body := []byte(b.String())
+	etag := contentETag(body)
+	h := w.Header()
+	h.Set("Content-Type", "application/xml; charset=utf-8")
+	h.Set("Cache-Control", "public, max-age=300, s-maxage=300")
+	h.Set("Vary", "Cookie")
+	h.Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(body)
 }

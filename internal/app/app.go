@@ -519,21 +519,29 @@ func (a *App) publishDuePosts() {
 			a.log.Warn("load blog for scheduled post", "post", p.ID, "err", err)
 			continue
 		}
-		a.onPostPublished(p, blog, true)
+		a.onPostPublished(nil, p, blog, true)
 	}
 }
 
 func (a *App) cleanupLoop() {
 	t := time.NewTicker(6 * time.Hour)
 	defer t.Stop()
+	a.runDatabaseMaintenance()
 	for {
 		select {
 		case <-a.ctx.Done():
 			return
 		case <-t.C:
-			_ = a.store.CleanupSessions()
-			_ = a.store.CleanupTokens()
+			a.runDatabaseMaintenance()
 		}
+	}
+}
+
+func (a *App) runDatabaseMaintenance() {
+	_ = a.store.CleanupSessions()
+	_ = a.store.CleanupTokens()
+	if _, err := a.store.DB().Exec(`PRAGMA optimize`); err != nil {
+		a.log.Warn("sqlite optimize", "err", err)
 	}
 }
 

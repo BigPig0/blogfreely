@@ -65,7 +65,21 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE INDEX IF NOT EXISTS posts_feed ON posts(status, published_at DESC);
 CREATE INDEX IF NOT EXISTS posts_blog_feed ON posts(blog_id, status, published_at DESC);
 CREATE INDEX IF NOT EXISTS posts_author ON posts(author_id);
+CREATE INDEX IF NOT EXISTS posts_scheduled ON posts(scheduled_at)
+    WHERE status='draft' AND scheduled_at <> '';
+CREATE INDEX IF NOT EXISTS posts_status_updated ON posts(status, updated_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS posts_ap_id ON posts(ap_id) WHERE ap_id <> '';
+
+-- Historical slugs resolve old article links after a rename with a 301.
+CREATE TABLE IF NOT EXISTS post_slugs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    blog_id    INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
+    post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    slug       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (blog_id, slug)
+);
+CREATE INDEX IF NOT EXISTS post_slugs_post ON post_slugs(post_id);
 
 CREATE TABLE IF NOT EXISTS tags (
     id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,6 +125,7 @@ CREATE TABLE IF NOT EXISTS comments (
 );
 CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id, status, created_at);
 CREATE INDEX IF NOT EXISTS comments_status ON comments(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS comments_user ON comments(user_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS comments_ap_id ON comments(ap_id) WHERE ap_id <> '';
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -182,6 +197,7 @@ CREATE TABLE IF NOT EXISTS media (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS media_created ON media(created_at DESC);
+CREATE INDEX IF NOT EXISTS media_uploader ON media(uploader_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS blog_follows (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

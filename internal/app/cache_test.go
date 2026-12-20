@@ -4,8 +4,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"blogfreely/internal/model"
 	"blogfreely/internal/webassets"
@@ -223,6 +225,276 @@ func TestGuestCommentsKeepPublicPagesUncached(t *testing.T) {
 	}
 	if !strings.Contains(body, `name="csrf" value="`) {
 		t.Fatal("guest comment form lost its CSRF token")
+	}
+}
+
+func TestPageCacheByteBudgetEvictsLRU(t *testing.T) {
+	c := newPageCache()
+	c.maxEntries = 10
+	c.maxBytes = 1000
+	cp := c.checkpointFor("/")
+	add := func(key string, n int) {
+		c.put(key, &cachedPage{
+			header:  http.Header{},
+			body:    []byte(strings.Repeat("x", n)),
+			etag:    `"e"`,
+			expires: time.Now().Add(time.Minute),
+		}, cp)
+	}
+	add("a", 300)
+	add("b", 300)
+	add("c", 300) // exceeds the byte budget, evicting the oldest entry
+	if _, ok := c.get("a"); ok {
+		t.Fatal("an entry over the cache byte budget was not evicted")
+	}
+	if _, ok := c.get("b"); !ok {
+		t.Fatal("b was evicted too early")
+	}
+	c.get("b") // touch b so c becomes least recently used
+	add("d", 300)
+	if _, ok := c.get("c"); ok {
+		t.Fatal("least recently used entry was not evicted")
+	}
+	if _, ok := c.get("b"); !ok {
+		t.Fatal("recently used entry b was evicted")
+	}
+	if _, ok := c.get("d"); !ok {
+		t.Fatal("new entry d was not cached")
+	}
+}
+
+func TestPageCacheScopedInvalidation(t *testing.T) {
+	c := newPageCache()
+	put := func(key, path string) {
+		c.put(key, &cachedPage{
+			header:  http.Header{},
+			body:    []byte("body"),
+			etag:    `"e"`,
+			expires: time.Now().Add(time.Minute),
+		}, c.checkpointFor(path))
+	}
+	put("alpha", "/alpha/")
+	put("alpha-post", "/alpha/hello")
+	put("beta", "/beta/")
+	put("beta-post", "/beta/hello")
+	put("home", "/")
+	put("feed", "/feed.xml")
+	put("sitemap", "/sitemap.xml")
+
+	c.invalidateBlog("alpha")
+	for _, key := range []string{"alpha", "alpha-post", "home", "feed", "sitemap"} {
+		if _, ok := c.get(key); ok {
+			t.Fatalf("blog invalidation kept %q", key)
+		}
+	}
+	for _, key := range []string{"beta", "beta-post"} {
+		if _, ok := c.get(key); !ok {
+			t.Fatalf("blog invalidation dropped unrelated %q", key)
+		}
+	}
+
+	put("home", "/")
+	put("alpha", "/alpha/")
+	c.invalidateContent()
+	if _, ok := c.get("home"); ok {
+		t.Fatal("content invalidation kept the home page")
+	}
+	if _, ok := c.get("alpha"); !ok {
+		t.Fatal("content invalidation dropped a blog page")
+	}
+}
+
+func TestPublicCacheKeyNormalisationAndSearchBypass(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	blog, _ := publishPost(t, site, "hello", "Hello")
+	client := freshClient()
+	base := site.server.URL
+
+	first, _ := getWith(t, client, base+"/"+blog.Alias+"/?utm_source=feed&utm_medium=rss", nil)
+	if got := first.Header.Get("X-Page-Cache"); got != "MISS" {
+		t.Fatalf("first request = %q, want MISS", got)
+	}
+	second, _ := getWith(t, client, base+"/"+blog.Alias+"/", nil)
+	if got := second.Header.Get("X-Page-Cache"); got != "HIT" {
+		t.Fatalf("tracking parameters created a separate cache key: %q", got)
+	}
+
+	for i := 0; i < 2; i++ {
+		resp, _ := getWith(t, client, base+"/search?q=body", nil)
+		if got := resp.Header.Get("X-Page-Cache"); got != "" {
+			t.Fatalf("search result page went through the page cache: %q", got)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("search result Cache-Control = %q, want no-store", cc)
+		}
+	}
+	empty1, _ := getWith(t, client, base+"/search", nil)
+	if got := empty1.Header.Get("X-Page-Cache"); got != "MISS" {
+		t.Fatalf("empty search page = %q, want MISS", got)
+	}
+	empty2, _ := getWith(t, client, base+"/search", nil)
+	if got := empty2.Header.Get("X-Page-Cache"); got != "HIT" {
+		t.Fatalf("empty search page = %q, want HIT", got)
+	}
+}
+
+func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatalf("blogs: %v", err)
+	}
+	blogA := blogs[0]
+	blogB := &model.Blog{OwnerID: user.ID, Alias: "second", Title: "Second", Language: "en"}
+	id, err := site.store.CreateBlog(blogB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blogB.ID = id
+	postA := &model.Post{
+		BlogID: blogA.ID, AuthorID: user.ID, Slug: "a-post", Title: "A",
+		ContentHTML: "<p>a</p>", ContentText: "a", Status: "published",
+		PublishedAt: "2026-02-03T04:05:06Z",
+	}
+	if _, err := site.store.CreatePost(postA); err != nil {
+		t.Fatal(err)
+	}
+	postB := &model.Post{
+		BlogID: blogB.ID, AuthorID: user.ID, Slug: "b-post", Title: "B",
+		ContentHTML: "<p>b</p>", ContentText: "b", Status: "published",
+		PublishedAt: "2026-02-03T04:05:06Z",
+	}
+	if _, err := site.store.CreatePost(postB); err != nil {
+		t.Fatal(err)
+	}
+
+	site.login(t)
+	resp, body := site.get(t, "/"+blogA.Alias+"/"+postA.Slug)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post page = %d", resp.StatusCode)
+	}
+	csrf := csrfValue(t, body)
+
+	anon := freshClient()
+	cachePath := func(path string) {
+		if r, _ := getWith(t, anon, site.server.URL+path, nil); r.Header.Get("X-Page-Cache") != "MISS" {
+			t.Fatalf("%s was not a miss first", path)
+		}
+		if r, _ := getWith(t, anon, site.server.URL+path, nil); r.Header.Get("X-Page-Cache") != "HIT" {
+			t.Fatalf("%s was not cached", path)
+		}
+	}
+	cachePath("/" + blogA.Alias + "/")
+	cachePath("/" + blogB.Alias + "/")
+	cachePath("/")
+
+	commentResp, _ := site.postForm(t, "/comment/"+blogA.Alias+"/"+postA.Slug, url.Values{
+		"csrf":    {csrf},
+		"content": {"a comment"},
+	})
+	if commentResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("comment status = %d", commentResp.StatusCode)
+	}
+
+	if r, _ := getWith(t, anon, site.server.URL+"/"+blogA.Alias+"/", nil); r.Header.Get("X-Page-Cache") != "MISS" {
+		t.Fatalf("commented blog was not invalidated: %q", r.Header.Get("X-Page-Cache"))
+	}
+	if r, _ := getWith(t, anon, site.server.URL+"/"+blogB.Alias+"/", nil); r.Header.Get("X-Page-Cache") != "HIT" {
+		t.Fatalf("unrelated blog cache was dropped: %q", r.Header.Get("X-Page-Cache"))
+	}
+	if r, _ := getWith(t, anon, site.server.URL+"/", nil); r.Header.Get("X-Page-Cache") != "MISS" {
+		t.Fatalf("home page was not invalidated: %q", r.Header.Get("X-Page-Cache"))
+	}
+}
+
+func TestFeedAndSitemapCacheAndRevalidate(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	blog, _ := publishPost(t, site, "hello", "Hello Feed")
+	client := freshClient()
+
+	for _, path := range []string{"/feed.xml", "/sitemap.xml", "/" + blog.Alias + "/feed/"} {
+		resp, _ := getWith(t, client, site.server.URL+path, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", path, resp.StatusCode)
+		}
+		etag := resp.Header.Get("ETag")
+		if etag == "" || !strings.Contains(resp.Header.Get("Cache-Control"), "s-maxage") {
+			t.Fatalf("%s headers ETag=%q Cache-Control=%q", path, etag, resp.Header.Get("Cache-Control"))
+		}
+		if got := resp.Header.Get("X-Page-Cache"); got != "MISS" {
+			t.Fatalf("%s first request = %q, want MISS", path, got)
+		}
+		cached, _ := getWith(t, client, site.server.URL+path, nil)
+		if got := cached.Header.Get("X-Page-Cache"); got != "HIT" {
+			t.Fatalf("%s second request = %q, want HIT", path, got)
+		}
+		revalidated, _ := getWith(t, client, site.server.URL+path,
+			http.Header{"If-None-Match": {etag}})
+		if revalidated.StatusCode != http.StatusNotModified {
+			t.Fatalf("%s revalidation = %d, want 304", path, revalidated.StatusCode)
+		}
+		if got := revalidated.Header.Get("X-Page-Cache"); got != "HIT" {
+			t.Fatalf("%s revalidation = %q, want HIT", path, got)
+		}
+	}
+}
+
+func TestRenamedPostOldSlugRedirects(t *testing.T) {
+	site := newTestSite(t)
+	site.bootstrap(t)
+	blog, post := publishPost(t, site, "old-slug", "Old Link")
+	client := freshClient()
+	base := site.server.URL + "/" + blog.Alias + "/"
+
+	resp, _ := getWith(t, client, base+"old-slug", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("original slug status = %d", resp.StatusCode)
+	}
+
+	site.login(t)
+	csrf := site.csrfFrom(t, "/me/posts/"+strconv.FormatInt(post.ID, 10)+"/edit")
+	renamed, _ := site.postForm(t, "/me/posts/"+strconv.FormatInt(post.ID, 10), url.Values{
+		"csrf":       {csrf},
+		"title":      {post.Title},
+		"slug":       {"new-slug"},
+		"content_md": {"body"},
+		"status":     {"published"},
+		"blog_id":    {strconv.FormatInt(blog.ID, 10)},
+	})
+	if renamed.StatusCode != http.StatusSeeOther {
+		t.Fatalf("rename status = %d", renamed.StatusCode)
+	}
+	moved, _ := getWith(t, client, base+"old-slug", nil)
+	if moved.StatusCode != http.StatusMovedPermanently {
+		t.Fatalf("old slug status = %d, want 301", moved.StatusCode)
+	}
+	if loc := moved.Header.Get("Location"); loc != "/"+blog.Alias+"/new-slug" {
+		t.Fatalf("old slug redirect = %q", loc)
+	}
+	withQuery, _ := getWith(t, client, base+"old-slug?reply=2", nil)
+	if loc := withQuery.Header.Get("Location"); loc != "/"+blog.Alias+"/new-slug?reply=2" {
+		t.Fatalf("old slug query redirect = %q", loc)
+	}
+	current, _ := getWith(t, client, base+"new-slug", nil)
+	if current.StatusCode != http.StatusOK {
+		t.Fatalf("new slug status = %d", current.StatusCode)
+	}
+
+	// Creating a new post with the old slug makes the live article win.
+	reused := &model.Post{
+		BlogID: blog.ID, AuthorID: post.AuthorID, Slug: "old-slug", Title: "Reused",
+		ContentHTML: "<p>reused</p>", ContentText: "reused", Status: "published",
+		PublishedAt: "2026-03-04T05:06:07Z",
+	}
+	if _, err := site.store.CreatePost(reused); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := getWith(t, client, base+"old-slug", nil)
+	if live.StatusCode != http.StatusOK {
+		t.Fatalf("reused slug status = %d, want 200", live.StatusCode)
 	}
 }
 

@@ -543,6 +543,53 @@ func TestUpdatePostMovesBlog(t *testing.T) {
 	}
 }
 
+func TestPostSlugHistory(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "renamer")
+	b := testBlog(t, st, u.ID, "renamer")
+	p := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "first", Title: "Post", Status: "published"}
+	if _, err := st.CreatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Slug = "second"
+	if err := st.UpdatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Slug = "third"
+	if err := st.UpdatePost(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"first", "second"} {
+		old, err := st.PostByOldSlug(b.Alias, slug)
+		if err != nil || old.ID != p.ID || old.Slug != "third" {
+			t.Fatalf("old slug %q resolved to %+v, %v", slug, old, err)
+		}
+	}
+	if _, err := st.PostByOldSlug(b.Alias, "third"); err == nil {
+		t.Fatal("the current slug was also stored as history")
+	}
+
+	// Reusing an old slug clears its redirect so the new post wins.
+	reused := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "first", Title: "New", Status: "published"}
+	if _, err := st.CreatePost(reused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PostByOldSlug(b.Alias, "first"); err == nil {
+		t.Fatal("reused slug still had a redirect entry")
+	}
+	if got, err := st.PostBySlug(b.Alias, "first"); err != nil || got.ID != reused.ID {
+		t.Fatalf("reused slug lookup = %+v, %v", got, err)
+	}
+
+	// Deleting a post removes its historical redirects through the cascade.
+	if err := st.DeletePost(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PostByOldSlug(b.Alias, "second"); err == nil {
+		t.Fatal("deleted post still resolved from its old slug")
+	}
+}
+
 func TestImportedCommentKeepsTimestamp(t *testing.T) {
 	st := newTestStore(t)
 	u := testUser(t, st, "commenter")

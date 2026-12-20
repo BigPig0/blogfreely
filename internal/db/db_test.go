@@ -123,6 +123,28 @@ func TestOpenKeepsLiveDatabaseWhenBackupExists(t *testing.T) {
 	}
 }
 
+func TestOpenCreatesOptimizationIndexes(t *testing.T) {
+	path, _ := openTestDB(t)
+	database, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	for _, name := range []string{
+		"posts_scheduled", "posts_status_updated", "post_slugs_post",
+		"comments_user", "media_uploader",
+	} {
+		var n int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM sqlite_master
+			WHERE type='index' AND name=?`, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("index %s was not created", name)
+		}
+	}
+}
+
 func TestOpenReadOnlySnapshotsLiveWALDatabase(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "live.db")

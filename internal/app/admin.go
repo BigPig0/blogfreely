@@ -327,8 +327,9 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 	p.BlogTitle = blog.Title
 	p.AuthorName = u.Name()
 	_ = a.store.SetPostTags(id, splitTags(tags))
+	a.invalidateBlogPages(r, blog.Alias)
 	if p.Status == "published" {
-		a.onPostPublished(p, blog, true)
+		a.onPostPublished(r, p, blog, true)
 	}
 	areaRedirect(w, r, "/posts?ok=admin.saved")
 }
@@ -451,8 +452,12 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	p.BlogAlias = blog.Alias
 	p.BlogTitle = blog.Title
 	p.AuthorName = u.Name()
+	if previous.BlogAlias != "" && !strings.EqualFold(previous.BlogAlias, blog.Alias) {
+		a.invalidateBlogPages(r, previous.BlogAlias)
+	}
+	a.invalidateBlogPages(r, blog.Alias)
 	if p.Status == "published" {
-		a.onPostPublished(p, blog, !wasPublished)
+		a.onPostPublished(r, p, blog, !wasPublished)
 	}
 	areaRedirect(w, r, "/posts?ok=admin.saved")
 }
@@ -479,6 +484,7 @@ func (a *App) adminPostDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = a.store.DeletePost(id)
+	a.invalidateBlogPages(r, p.BlogAlias)
 	areaRedirect(w, r, "/posts?ok=admin.deleted")
 }
 

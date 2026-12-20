@@ -23,6 +23,7 @@ const (
 	ctxLang
 	ctxCSRF
 	ctxNonce
+	ctxCacheInvalidation
 )
 
 func currentUser(r *http.Request) *model.User {

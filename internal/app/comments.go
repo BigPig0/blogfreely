@@ -115,6 +115,7 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 	if status == "approved" {
 		a.notifyComment(post, c)
 	}
+	a.invalidateBlogPages(r, post.BlogAlias)
 	okKey := "post.comment_posted"
 	if status != "approved" {
 		okKey = "post.comment_pending"
@@ -235,8 +236,9 @@ func (a *App) adminCommentStatus(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/comments?err=error.server")
 		return
 	}
-	if status == "approved" && !wasApproved {
-		if post, err := a.store.PostByID(c.PostID); err == nil {
+	if post, err := a.store.PostByID(c.PostID); err == nil {
+		a.invalidateBlogPages(r, post.BlogAlias)
+		if status == "approved" && !wasApproved {
 			a.notifyComment(post, c)
 		}
 	}
@@ -256,6 +258,9 @@ func (a *App) adminCommentDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.store.DeleteComment(id)
+	if post, err := a.store.PostByID(c.PostID); err == nil {
+		a.invalidateBlogPages(r, post.BlogAlias)
+	}
 	areaRedirect(w, r, "/comments?ok=admin.deleted")
 }
 
@@ -291,6 +296,7 @@ func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
 	}
 	post, _ := a.store.PostByID(parent.PostID)
 	if post != nil {
+		a.invalidateBlogPages(r, post.BlogAlias)
 		a.notifyComment(post, c)
 	}
 	areaRedirect(w, r, "/comments?ok=admin.saved")

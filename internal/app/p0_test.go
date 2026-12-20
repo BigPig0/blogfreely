@@ -190,10 +190,10 @@ func TestTagLinksUseSlugsAndUnknownTagIs404(t *testing.T) {
 
 func TestPageCacheGenerationRejectsStaleRender(t *testing.T) {
 	c := newPageCache()
-	gen := c.snapshotGeneration()
+	cp := c.checkpointFor("/")
 	e := &cachedPage{header: http.Header{}, body: []byte("old"), expires: time.Now().Add(time.Minute)}
 	c.flush()
-	c.put("k", e, gen)
+	c.put("k", e, cp)
 	if _, ok := c.get("k"); ok {
 		t.Fatal("entry rendered before a flush was stored")
 	}
@@ -205,8 +205,8 @@ func TestPageCacheGenerationRejectsStaleRender(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 200; j++ {
 				key := "k" + strconv.Itoa(i%3)
-				gen := c.snapshotGeneration()
-				c.put(key, &cachedPage{header: http.Header{}, body: []byte("x"), expires: time.Now().Add(time.Minute)}, gen)
+				cp := c.checkpointFor("/")
+				c.put(key, &cachedPage{header: http.Header{}, body: []byte("x"), expires: time.Now().Add(time.Minute)}, cp)
 				c.get(key)
 				if j%50 == 0 {
 					c.flush()

@@ -180,8 +180,9 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 	p.BlogTitle = blog.Title
 	p.AuthorName = u.Name()
 	_ = a.store.SetPostTags(id, in.Tags)
+	a.invalidateBlogPages(r, blog.Alias)
 	if status == "published" {
-		a.onPostPublished(p, blog, true)
+		a.onPostPublished(r, p, blog, true)
 	}
 	writeJSON(w, 201, apiPostView(p))
 }
@@ -264,9 +265,10 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 	if blog != nil {
 		p.BlogAlias = blog.Alias
 		p.BlogTitle = blog.Title
+		a.invalidateBlogPages(r, blog.Alias)
 	}
 	if p.Status == "published" {
-		a.onPostPublished(p, blog, !wasPublished)
+		a.onPostPublished(r, p, blog, !wasPublished)
 	}
 	writeJSON(w, 200, apiPostView(p))
 }
@@ -296,6 +298,7 @@ func (a *App) apiPostDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = a.store.DeletePost(id)
+	a.invalidateBlogPages(r, p.BlogAlias)
 	writeJSON(w, 200, map[string]any{"deleted": true})
 }
 
@@ -401,7 +404,8 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 	p.BlogAlias = b.Alias
 	p.BlogTitle = b.Title
 	p.AuthorName = u.Name()
-	a.onPostPublished(p, b, true)
+	a.invalidateBlogPages(r, b.Alias)
+	a.onPostPublished(r, p, b, true)
 	writeJSON(w, 201, map[string]any{"code": 201, "data": map[string]any{
 		"id": id, "slug": slug, "title": p.Title, "body": p.ContentMD,
 		"url": "/" + b.Alias + "/" + slug, "created": p.PublishedAt,

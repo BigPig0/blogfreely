@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -183,6 +184,17 @@ func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
 	post, err := a.store.PostBySlug(alias, slug)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			// A renamed post keeps its old URL alive with a permanent
+			// redirect. Only published posts are exposed this way.
+			if old, oldErr := a.store.PostByOldSlug(alias, slug); oldErr == nil && old.Status == "published" {
+				target := "/" + old.BlogAlias + "/" + url.PathEscape(old.Slug)
+				if r.URL.RawQuery != "" {
+					target += "?" + r.URL.RawQuery
+				}
+				w.Header().Set("Cache-Control", "public, max-age=3600")
+				http.Redirect(w, r, target, http.StatusMovedPermanently)
+				return
+			}
 			a.renderError(w, r, 404, "error.not_found")
 			return
 		}

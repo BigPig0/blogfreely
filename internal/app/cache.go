@@ -2,7 +2,10 @@ package app
 
 import (
 	"bytes"
+	"container/list"
+	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,10 +21,11 @@ import (
 const (
 	// Keep entries longer than the browser max-age so a revalidation after
 	// 60 seconds still hits the in-process copy and returns 304.
-	publicPageTTL          = 2 * time.Minute
-	publicPageMaxEntries   = 512
-	publicPageMaxBody      = 1 << 20 // 1 MiB per rendered page
-	publicPageCacheControl = "public, max-age=60, s-maxage=300"
+	publicPageTTL           = 2 * time.Minute
+	publicPageMaxEntries    = 512
+	publicPageMaxBody       = 1 << 20  // 1 MiB per rendered page
+	publicPageMaxTotalBytes = 32 << 20 // hard memory budget for all cached pages
+	publicPageCacheControl  = "public, max-age=60, s-maxage=300"
 )
 
 // cachedPage is one rendered anonymous page.
@@ -32,12 +36,37 @@ type cachedPage struct {
 	expires time.Time
 }
 
+// pageCheckpoint records the invalidations a rendered page depends on.
+// Global listings (home, archive, tags, search, feeds, sitemap) depend on all
+// content; pages under a blog alias only depend on that blog's content.
+type pageCheckpoint struct {
+	all           uint64
+	content       uint64
+	globalListing bool
+	blogAlias     string
+	blogGen       uint64
+}
+
+type pageCacheItem struct {
+	key  string
+	page *cachedPage
+	cp   pageCheckpoint
+	size int
+	elem *list.Element
+}
+
 // pageCache is a small in-memory store for rendered public pages.
 type pageCache struct {
 	mu         sync.Mutex
-	entries    map[string]*cachedPage
+	entries    map[string]*pageCacheItem
+	order      *list.List // most recently used at the front
+	totalBytes int
+	maxEntries int
+	maxBytes   int
 	flights    map[string]*pageFlight
-	generation uint64
+	allGen     uint64
+	contentGen uint64
+	blogGens   map[string]uint64
 }
 
 type pageFlight struct {
@@ -46,57 +75,176 @@ type pageFlight struct {
 
 func newPageCache() *pageCache {
 	return &pageCache{
-		entries: make(map[string]*cachedPage),
-		flights: make(map[string]*pageFlight),
+		entries:    make(map[string]*pageCacheItem),
+		order:      list.New(),
+		maxEntries: publicPageMaxEntries,
+		maxBytes:   publicPageMaxTotalBytes,
+		flights:    make(map[string]*pageFlight),
+		blogGens:   make(map[string]uint64),
+	}
+}
+
+func cachedPageSize(e *cachedPage) int {
+	n := len(e.body) + len(e.etag) + 128
+	for k, vv := range e.header {
+		n += len(k)
+		for _, v := range vv {
+			n += len(v)
+		}
+	}
+	return n
+}
+
+func (c *pageCache) checkpointLocked(path string) pageCheckpoint {
+	cp := pageCheckpoint{all: c.allGen}
+	if isGlobalListingPath(path) {
+		cp.globalListing = true
+		cp.content = c.contentGen
+		return cp
+	}
+	if alias := blogAliasForPath(path); alias != "" {
+		cp.blogAlias = alias
+		cp.blogGen = c.blogGens[alias]
+	}
+	return cp
+}
+
+func (c *pageCache) checkpointFor(path string) pageCheckpoint {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.checkpointLocked(path)
+}
+
+func (c *pageCache) validLocked(cp pageCheckpoint) bool {
+	if cp.all != c.allGen {
+		return false
+	}
+	if cp.globalListing && cp.content != c.contentGen {
+		return false
+	}
+	if cp.blogAlias != "" && cp.blogGen != c.blogGens[cp.blogAlias] {
+		return false
+	}
+	return true
+}
+
+func (c *pageCache) removeLocked(it *pageCacheItem) {
+	if it == nil {
+		return
+	}
+	if cur, ok := c.entries[it.key]; ok && cur == it {
+		delete(c.entries, it.key)
+		c.totalBytes -= it.size
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+	}
+	if it.elem != nil {
+		c.order.Remove(it.elem)
+		it.elem = nil
 	}
 }
 
 func (c *pageCache) get(key string) (*cachedPage, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[key]
+	it, ok := c.entries[key]
 	if !ok {
 		return nil, false
 	}
-	if time.Now().After(e.expires) {
-		delete(c.entries, key)
+	if time.Now().After(it.page.expires) || !c.validLocked(it.cp) {
+		c.removeLocked(it)
 		return nil, false
 	}
-	return e, true
+	if it.elem != nil {
+		c.order.MoveToFront(it.elem)
+	}
+	return it.page, true
 }
 
-func (c *pageCache) put(key string, e *cachedPage, generation uint64) {
+func (c *pageCache) put(key string, e *cachedPage, cp pageCheckpoint) {
+	if e == nil {
+		return
+	}
+	size := cachedPageSize(e)
+	maxEntries, maxBytes := c.maxEntries, c.maxBytes
+	if maxEntries <= 0 {
+		maxEntries = publicPageMaxEntries
+	}
+	if maxBytes <= 0 {
+		maxBytes = publicPageMaxTotalBytes
+	}
+	if size > maxBytes {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if generation != c.generation {
-		return // a write flushed the cache while this page was rendering
+	if !c.validLocked(cp) {
+		return // a write invalidated this page while it was rendering
 	}
-	if len(c.entries) >= publicPageMaxEntries {
-		now := time.Now()
-		for k, v := range c.entries {
-			if now.After(v.expires) {
-				delete(c.entries, k)
-			}
+	if old, ok := c.entries[key]; ok {
+		c.removeLocked(old)
+	}
+	it := &pageCacheItem{key: key, page: e, cp: cp, size: size}
+	it.elem = c.order.PushFront(it)
+	c.entries[key] = it
+	c.totalBytes += size
+	for len(c.entries) > maxEntries || c.totalBytes > maxBytes {
+		back := c.order.Back()
+		if back == nil {
+			break
 		}
-		// Still full: drop whichever entry would have expired first.
-		if len(c.entries) >= publicPageMaxEntries {
-			var oldestKey string
-			var oldest time.Time
-			for k, v := range c.entries {
-				if oldestKey == "" || v.expires.Before(oldest) {
-					oldestKey, oldest = k, v.expires
-				}
-			}
-			delete(c.entries, oldestKey)
+		c.removeLocked(back.Value.(*pageCacheItem))
+	}
+}
+
+// flush drops every rendered page. Called for site-wide writes and after a
+// background job (replica restore) changes content.
+func (c *pageCache) flush() {
+	c.mu.Lock()
+	c.allGen++
+	c.contentGen++
+	c.entries = make(map[string]*pageCacheItem)
+	c.order.Init()
+	c.totalBytes = 0
+	c.blogGens = make(map[string]uint64)
+	c.mu.Unlock()
+}
+
+// invalidateBlog drops global listing pages and pages belonging to one blog.
+// Other blogs keep their cached pages.
+func (c *pageCache) invalidateBlog(alias string) {
+	alias = strings.ToLower(strings.TrimSpace(alias))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.contentGen++
+	if alias != "" {
+		c.blogGens[alias]++
+	}
+	for _, it := range c.entries {
+		if it.cp.globalListing || (alias != "" && it.cp.blogAlias == alias) {
+			c.removeLocked(it)
 		}
 	}
-	c.entries[key] = e
+}
+
+// invalidateContent drops only pages that aggregate all blogs, such as the
+// home page, archive, tag listings, search and feeds.
+func (c *pageCache) invalidateContent() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.contentGen++
+	for _, it := range c.entries {
+		if it.cp.globalListing {
+			c.removeLocked(it)
+		}
+	}
 }
 
 func (c *pageCache) snapshotGeneration() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.generation
+	return c.allGen
 }
 
 // begin returns the in-flight render for key, or registers this caller as the
@@ -122,19 +270,69 @@ func (c *pageCache) finish(key string, f *pageFlight) {
 	close(f.done)
 }
 
-// flush drops every rendered page. Called after any write, and after a
-// background job (scheduled publish, replica restore) changes content.
-func (c *pageCache) flush() {
-	c.mu.Lock()
-	c.generation++
-	c.entries = make(map[string]*cachedPage)
-	c.mu.Unlock()
-}
-
 func (a *App) flushPages() {
 	if a.pages != nil {
 		a.pages.flush()
 	}
+}
+
+// cacheInvalidation is collected during a write request so the middleware
+// can apply a narrow invalidation instead of flushing every public page.
+type cacheInvalidation struct {
+	all     bool
+	content bool
+	blogs   map[string]struct{}
+}
+
+func cacheInvalidationFrom(r *http.Request) *cacheInvalidation {
+	if r == nil {
+		return nil
+	}
+	inv, _ := r.Context().Value(ctxCacheInvalidation).(*cacheInvalidation)
+	return inv
+}
+
+// invalidateBlogPages records that pages of one blog changed. Outside an HTTP
+// request (background jobs) it invalidates immediately.
+func (a *App) invalidateBlogPages(r *http.Request, alias string) {
+	alias = strings.ToLower(strings.TrimSpace(alias))
+	if inv := cacheInvalidationFrom(r); inv != nil {
+		if alias == "" {
+			inv.content = true
+			return
+		}
+		if inv.blogs == nil {
+			inv.blogs = make(map[string]struct{})
+		}
+		inv.blogs[alias] = struct{}{}
+		return
+	}
+	if a.pages == nil {
+		return
+	}
+	if alias == "" {
+		a.pages.invalidateContent()
+	} else {
+		a.pages.invalidateBlog(alias)
+	}
+}
+
+func (a *App) invalidateContentPages(r *http.Request) {
+	if inv := cacheInvalidationFrom(r); inv != nil {
+		inv.content = true
+		return
+	}
+	if a.pages != nil {
+		a.pages.invalidateContent()
+	}
+}
+
+func (a *App) invalidateAllPages(r *http.Request) {
+	if inv := cacheInvalidationFrom(r); inv != nil {
+		inv.all = true
+		return
+	}
+	a.flushPages()
 }
 
 // cacheRecorder buffers a response so the page cache can decide whether it is
@@ -186,6 +384,8 @@ func (r *cacheRecorder) Write(p []byte) (int, error) {
 // depend on a per-visitor token or cookie.
 func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inv := &cacheInvalidation{}
+		r = r.WithContext(context.WithValue(r.Context(), ctxCacheInvalidation, inv))
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			// Writes invalidate the shared cache only after they succeed;
 			// failed logins or rejected CSRF requests must not be able to
@@ -196,7 +396,22 @@ func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 				sw.status = http.StatusOK
 			}
 			if sw.status < http.StatusBadRequest {
-				a.flushPages()
+				switch {
+				case inv.all:
+					a.flushPages()
+				case len(inv.blogs) > 0:
+					for alias := range inv.blogs {
+						a.pages.invalidateBlog(alias)
+					}
+					if inv.content {
+						a.pages.invalidateContent()
+					}
+				case inv.content:
+					a.pages.invalidateContent()
+				default:
+					// Unknown write paths keep the conservative fallback.
+					a.flushPages()
+				}
 			}
 			return
 		}
@@ -205,6 +420,7 @@ func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		r = normalizeCacheRequest(r)
 		// Outer middleware may already have attached a per-visitor cookie
 		// (for example clearing a stale session). Such a response must never
 		// be served as the shared copy or stored in the cache.
@@ -234,7 +450,7 @@ func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
-		generation := a.pages.snapshotGeneration()
+		checkpoint := a.pages.checkpointFor(r.URL.Path)
 		rec := &cacheRecorder{header: make(http.Header, 16)}
 		next.ServeHTTP(rec, r)
 		if rec.status == 0 {
@@ -247,7 +463,7 @@ func (a *App) pageCacheMiddleware(next http.Handler) http.Handler {
 				body:    append([]byte(nil), body...),
 				etag:    rec.header.Get("ETag"),
 				expires: time.Now().Add(publicPageTTL),
-			}, generation)
+			}, checkpoint)
 		}
 		for k, vv := range rec.header {
 			w.Header()[k] = append([]string(nil), vv...)
@@ -275,7 +491,106 @@ func (a *App) pageCacheKey(r *http.Request) (string, bool) {
 	if currentUser(r) != nil {
 		return "", false
 	}
-	return currentLang(r) + "\x00" + r.URL.RequestURI(), true
+	uri, _, ok := canonicalCacheKey(r)
+	if !ok {
+		return "", false
+	}
+	return currentLang(r) + "\x00" + uri, true
+}
+
+// canonicalCacheKey normalises the cache key so tracking parameters do not
+// create duplicate entries. Flash messages and search-result pages are not
+// cached because their query strings can be arbitrary.
+func canonicalCacheKey(r *http.Request) (uri, rawQuery string, ok bool) {
+	path := r.URL.Path
+	q := r.URL.Query()
+	if q.Get("ok") != "" || q.Get("err") != "" {
+		return "", "", false
+	}
+	if isSearchPagePath(path) && strings.TrimSpace(q.Get("q")) != "" {
+		return "", "", false
+	}
+	vals := url.Values{}
+	if raw := q.Get("page"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n < 1 {
+				n = 1
+			}
+			if n > 100000 {
+				n = 100000
+			}
+			if n > 1 {
+				vals.Set("page", strconv.Itoa(n))
+			}
+		}
+	}
+	if raw := q.Get("reply"); raw != "" && isDigits(raw) {
+		vals.Set("reply", raw)
+	}
+	rawQuery = vals.Encode()
+	uri = path
+	if rawQuery != "" {
+		uri += "?" + rawQuery
+	}
+	return uri, rawQuery, true
+}
+
+// normalizeCacheRequest drops tracking and other irrelevant query parameters
+// before rendering so the cached body (including pagination and login links)
+// is identical for every visitor that shares this cache key.
+func normalizeCacheRequest(r *http.Request) *http.Request {
+	_, rawQuery, ok := canonicalCacheKey(r)
+	if !ok || r.URL.RawQuery == rawQuery {
+		return r
+	}
+	clone := r.Clone(r.Context())
+	u := *r.URL
+	u.RawQuery = rawQuery
+	clone.URL = &u
+	return clone
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSearchPagePath(p string) bool {
+	if p == "/search" || strings.HasPrefix(p, "/search/") {
+		return true
+	}
+	seg := strings.Trim(p, "/")
+	parts := strings.Split(seg, "/")
+	if len(parts) != 2 || parts[1] != "search" {
+		return false
+	}
+	return !reservedAliases[strings.ToLower(parts[0])]
+}
+
+func isGlobalListingPath(p string) bool {
+	switch p {
+	case "/", "/archive", "/search", "/feed.xml", "/rss.xml", "/sitemap.xml":
+		return true
+	}
+	return strings.HasPrefix(p, "/search/") || strings.HasPrefix(p, "/tags/")
+}
+
+func blogAliasForPath(p string) string {
+	seg := strings.TrimPrefix(p, "/")
+	if i := strings.IndexByte(seg, '/'); i >= 0 {
+		seg = seg[:i]
+	}
+	if seg == "" || reservedAliases[strings.ToLower(seg)] {
+		return ""
+	}
+	return strings.ToLower(seg)
 }
 
 // cacheableResponse accepts a buffered response only when the renderer marked
@@ -341,7 +656,7 @@ func etagMatches(header, etag string) bool {
 // admin, APIs, federation, assets) is never shared.
 func isPublicPagePath(p string) bool {
 	switch p {
-	case "/", "/archive", "/search":
+	case "/", "/archive", "/search", "/feed.xml", "/rss.xml", "/sitemap.xml":
 		return true
 	}
 	if strings.HasPrefix(p, "/search/") || strings.HasPrefix(p, "/tags/") {

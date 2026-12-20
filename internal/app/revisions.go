@@ -78,12 +78,13 @@ func (a *App) adminPostRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
-	if p.Status == "published" {
-		if blog, err := a.store.BlogByID(p.BlogID); err == nil {
-			p.BlogAlias = blog.Alias
-			p.BlogTitle = blog.Title
-			p.AuthorName = u.Name()
-			a.onPostPublished(p, blog, false)
+	if blog, err := a.store.BlogByID(p.BlogID); err == nil {
+		p.BlogAlias = blog.Alias
+		p.BlogTitle = blog.Title
+		p.AuthorName = u.Name()
+		a.invalidateBlogPages(r, blog.Alias)
+		if p.Status == "published" {
+			a.onPostPublished(r, p, blog, false)
 		}
 	}
 	areaRedirect(w, r, "/posts/"+strconv.FormatInt(p.ID, 10)+"/edit?ok=admin.revision_restored")

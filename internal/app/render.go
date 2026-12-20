@@ -377,6 +377,11 @@ func (a *App) cacheablePage(r *http.Request, name string, p *Page, status int, b
 	if !cacheableTemplate[name] {
 		return false
 	}
+	// Search result pages have unbounded query variants; keep them out of
+	// shared and browser/CDN caches.
+	if (name == "search" || name == "blog_search") && p.Query != "" {
+		return false
+	}
 	// A guest comment form embeds the visitor's token, which must not be
 	// handed to anybody else.
 	if p.CSRF != "" && bytes.Contains(body, []byte(p.CSRF)) {

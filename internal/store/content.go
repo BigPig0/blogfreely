@@ -146,7 +146,12 @@ func (s *Store) CreatePost(p *model.Post) (int64, error) {
 	if p.Status == "published" && p.PublishedAt == "" {
 		p.PublishedAt = now
 	}
-	res, err := s.DB().Exec(`INSERT INTO posts(blog_id,author_id,slug,title,summary,content_md,
+	tx, err := s.DB().Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO posts(blog_id,author_id,slug,title,summary,content_md,
 		content_html,content_text,status,pinned,published_at,scheduled_at,created_at,updated_at,ap_id)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.BlogID, p.AuthorID, p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML,
@@ -156,19 +161,52 @@ func (s *Store) CreatePost(p *model.Post) (int64, error) {
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
+	// A new post owns its slug. Drop a historical redirect from a renamed
+	// post so the live article wins over the old one.
+	if _, err := tx.Exec(`DELETE FROM post_slugs WHERE blog_id=? AND slug=?`, p.BlogID, p.Slug); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
 	p.ID = id
 	return id, nil
 }
 
 func (s *Store) UpdatePost(p *model.Post) error {
+	now := nowRFC()
 	if p.Status == "published" && p.PublishedAt == "" {
-		p.PublishedAt = nowRFC()
+		p.PublishedAt = now
 	}
-	_, err := s.DB().Exec(`UPDATE posts SET blog_id=?,slug=?,title=?,summary=?,content_md=?,content_html=?,
+	tx, err := s.DB().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var oldSlug string
+	var oldBlogID int64
+	if err := tx.QueryRow(`SELECT slug, blog_id FROM posts WHERE id=?`, p.ID).Scan(&oldSlug, &oldBlogID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE posts SET blog_id=?,slug=?,title=?,summary=?,content_md=?,content_html=?,
 		content_text=?,status=?,pinned=?,published_at=?,scheduled_at=?,updated_at=? WHERE id=?`,
 		p.BlogID, p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML, p.ContentText,
-		p.Status, boolInt(p.Pinned), p.PublishedAt, p.ScheduledAt, nowRFC(), p.ID)
-	return err
+		p.Status, boolInt(p.Pinned), p.PublishedAt, p.ScheduledAt, now, p.ID); err != nil {
+		return err
+	}
+	if p.Slug != oldSlug || p.BlogID != oldBlogID {
+		// The post now owns its new slug; an older redirect must not shadow
+		// it. The previous URL keeps working through post_slugs.
+		if _, err := tx.Exec(`DELETE FROM post_slugs WHERE blog_id=? AND slug=?`, p.BlogID, p.Slug); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO post_slugs(blog_id,post_id,slug,created_at) VALUES(?,?,?,?)
+			ON CONFLICT(blog_id,slug) DO UPDATE SET post_id=excluded.post_id, created_at=excluded.created_at`,
+			oldBlogID, p.ID, oldSlug, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // DueScheduledPosts returns drafts whose scheduled publication time has
@@ -210,6 +248,16 @@ func (s *Store) PublishScheduledPost(id int64, now string) (bool, error) {
 
 func (s *Store) PostBySlug(blogAlias, slug string) (*model.Post, error) {
 	return scanPost(s.DB().QueryRow(`SELECT `+postCols+postFrom+` WHERE b.alias=? AND p.slug=?`, blogAlias, slug))
+}
+
+// PostByOldSlug resolves a slug that a post used before it was renamed. The
+// returned post is the live article, so callers can redirect to its current
+// URL. Current slugs always win because PostBySlug is checked first.
+func (s *Store) PostByOldSlug(blogAlias, slug string) (*model.Post, error) {
+	return scanPost(s.DB().QueryRow(`SELECT `+postCols+postFrom+`
+		JOIN post_slugs ps ON ps.post_id=p.id
+		JOIN blogs pb ON pb.id=ps.blog_id
+		WHERE pb.alias=? AND ps.slug=? LIMIT 1`, blogAlias, slug))
 }
 
 func (s *Store) PostByID(id int64) (*model.Post, error) {

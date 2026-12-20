@@ -485,13 +485,13 @@ func (a *App) handleInboundCreate(b *model.Blog, act map[string]any, actorID str
 
 // ---------- publishing and delivery ----------
 
-func (a *App) onPostPublished(p *model.Post, b *model.Blog, isNew bool) {
+func (a *App) onPostPublished(r *http.Request, p *model.Post, b *model.Blog, isNew bool) {
 	if p == nil || b == nil {
 		return
 	}
 	// A published or edited post changes the home page, archive, tag pages
-	// and possibly the post itself.
-	a.flushPages()
+	// and this blog's pages. Other blogs stay cached.
+	a.invalidateBlogPages(r, b.Alias)
 	if p.APID == "" {
 		p.APID = a.postObjectID(b, p)
 		_ = a.store.SetPostAPID(p.ID, p.APID)

@@ -318,13 +318,13 @@ func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.
 	case "get_post":
 		text, err = a.mcpGetPost(u, raw)
 	case "create_post":
-		text, err = a.mcpCreatePost(u, raw)
+		text, err = a.mcpCreatePost(u, r, raw)
 	case "update_post":
-		text, err = a.mcpUpdatePost(u, raw)
+		text, err = a.mcpUpdatePost(u, r, raw)
 	case "delete_post":
-		text, err = a.mcpDeletePost(u, raw)
+		text, err = a.mcpDeletePost(u, r, raw)
 	case "create_comment":
-		text, err = a.mcpCreateComment(u, raw)
+		text, err = a.mcpCreateComment(u, r, raw)
 	case "list_comments":
 		text, err = a.mcpListComments(raw)
 	default:
@@ -454,7 +454,7 @@ func (a *App) mcpGetPost(u *model.User, raw json.RawMessage) (string, error) {
 	}), nil
 }
 
-func (a *App) mcpCreatePost(u *model.User, raw json.RawMessage) (string, error) {
+func (a *App) mcpCreatePost(u *model.User, r *http.Request, raw json.RawMessage) (string, error) {
 	var in struct {
 		Blog    string   `json:"blog"`
 		Title   string   `json:"title"`
@@ -516,8 +516,9 @@ func (a *App) mcpCreatePost(u *model.User, raw json.RawMessage) (string, error) 
 	p.BlogTitle = blog.Title
 	p.AuthorName = u.Name()
 	_ = a.store.SetPostTags(id, in.Tags)
+	a.invalidateBlogPages(r, blog.Alias)
 	if status == "published" {
-		a.onPostPublished(p, blog, true)
+		a.onPostPublished(r, p, blog, true)
 	}
 	return mcpJSON(map[string]any{
 		"id": id, "blog": blog.Alias, "slug": slug, "title": title,
@@ -525,7 +526,7 @@ func (a *App) mcpCreatePost(u *model.User, raw json.RawMessage) (string, error) 
 	}), nil
 }
 
-func (a *App) mcpUpdatePost(u *model.User, raw json.RawMessage) (string, error) {
+func (a *App) mcpUpdatePost(u *model.User, r *http.Request, raw json.RawMessage) (string, error) {
 	var in struct {
 		ID      int64     `json:"id"`
 		Title   *string   `json:"title"`
@@ -589,9 +590,10 @@ func (a *App) mcpUpdatePost(u *model.User, raw json.RawMessage) (string, error) 
 	if blog != nil {
 		p.BlogAlias = blog.Alias
 		p.BlogTitle = blog.Title
+		a.invalidateBlogPages(r, blog.Alias)
 	}
 	if p.Status == "published" {
-		a.onPostPublished(p, blog, !wasPublished)
+		a.onPostPublished(r, p, blog, !wasPublished)
 	}
 	return mcpJSON(map[string]any{
 		"id": p.ID, "blog": p.BlogAlias, "slug": p.Slug, "title": p.Title,
@@ -600,7 +602,7 @@ func (a *App) mcpUpdatePost(u *model.User, raw json.RawMessage) (string, error) 
 	}), nil
 }
 
-func (a *App) mcpDeletePost(u *model.User, raw json.RawMessage) (string, error) {
+func (a *App) mcpDeletePost(u *model.User, r *http.Request, raw json.RawMessage) (string, error) {
 	var in struct {
 		ID int64 `json:"id"`
 	}
@@ -623,10 +625,11 @@ func (a *App) mcpDeletePost(u *model.User, raw json.RawMessage) (string, error) 
 		}
 	}
 	_ = a.store.DeletePost(in.ID)
+	a.invalidateBlogPages(r, p.BlogAlias)
 	return mcpJSON(map[string]any{"deleted": true, "id": in.ID}), nil
 }
 
-func (a *App) mcpCreateComment(u *model.User, raw json.RawMessage) (string, error) {
+func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessage) (string, error) {
 	var in struct {
 		Blog     string `json:"blog"`
 		Slug     string `json:"slug"`
@@ -680,6 +683,7 @@ func (a *App) mcpCreateComment(u *model.User, raw json.RawMessage) (string, erro
 	if status == "approved" {
 		a.notifyComment(post, c)
 	}
+	a.invalidateBlogPages(r, post.BlogAlias)
 	return mcpJSON(map[string]any{
 		"id": id, "status": status,
 		"url": fmt.Sprintf("/%s/%s#comment-%d", alias, slug, id),
