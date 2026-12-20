@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"blogfreely/internal/db"
 	"blogfreely/internal/model"
@@ -540,6 +542,125 @@ func TestUpdatePostMovesBlog(t *testing.T) {
 	}
 	if got.BlogID != b2.ID || got.BlogAlias != "second" {
 		t.Fatalf("post stayed in blog %d (%s), want %d (second)", got.BlogID, got.BlogAlias, b2.ID)
+	}
+}
+
+func TestSearchPaginationAndNormalization(t *testing.T) {
+	st := newTestStore(t)
+	u := testUser(t, st, "searcher")
+	blog := testBlog(t, st, u.ID, "searcher")
+	for i := 0; i < 25; i++ {
+		p := &model.Post{
+			BlogID: blog.ID, AuthorID: u.ID,
+			Slug: fmt.Sprintf("search-%02d", i), Title: fmt.Sprintf("Search %02d", i),
+			ContentHTML: "<p>分页</p>",
+			ContentText: fmt.Sprintf("pagination marker 分页 article %d", i),
+			Status:      "published",
+			PublishedAt: time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339),
+		}
+		if _, err := st.CreatePost(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	draft := &model.Post{
+		BlogID: blog.ID, AuthorID: u.ID, Slug: "draft", Title: "Draft",
+		ContentText: "pagination marker draft", Status: "draft",
+	}
+	if _, err := st.CreatePost(draft); err != nil {
+		t.Fatal(err)
+	}
+
+	results, total, err := st.SearchPage("pagination", 0, 10, 0)
+	if err != nil || total != 25 || len(results) != 10 {
+		t.Fatalf("first page = %d results, total %d, err %v", len(results), total, err)
+	}
+	results, total, err = st.SearchPage("pagination", 0, 10, 20)
+	if err != nil || total != 25 || len(results) != 5 {
+		t.Fatalf("last page = %d results, total %d, err %v", len(results), total, err)
+	}
+	_, total, err = st.SearchPage("pagination", blog.ID, 10, 0)
+	if err != nil || total != 25 {
+		t.Fatalf("blog search total = %d, err %v", total, err)
+	}
+
+	// Two-character CJK queries use the LIKE fallback; its total must match.
+	results, total, err = st.SearchPage("分页", 0, 20, 0)
+	if err != nil || total != 25 || len(results) != 20 {
+		t.Fatalf("LIKE page = %d results, total %d, err %v", len(results), total, err)
+	}
+	_, total, err = st.SearchPage("分页", blog.ID, 20, 20)
+	if err != nil || total != 25 {
+		t.Fatalf("LIKE blog total = %d, err %v", total, err)
+	}
+
+	if got := NormalizeSearchQuery("  a   b  "); got != "a b" {
+		t.Fatalf("NormalizeSearchQuery spacing = %q", got)
+	}
+	if got := NormalizeSearchQuery("1 2 3 4 5 6 7 8 9"); got != "1 2 3 4 5 6 7 8" {
+		t.Fatalf("NormalizeSearchQuery term cap = %q", got)
+	}
+	long := NormalizeSearchQuery(strings.Repeat("x", SearchMaxQueryRunes+50))
+	if utf8.RuneCountInString(long) != SearchMaxQueryRunes {
+		t.Fatalf("NormalizeSearchQuery length = %d", utf8.RuneCountInString(long))
+	}
+}
+
+func TestSessionManagement(t *testing.T) {
+	st := newTestStore(t)
+	u1 := testUser(t, st, "sess1")
+	u2 := testUser(t, st, "sess2")
+	now := time.Now().UTC()
+	mk := func(uid int64, hash, ua string, exp time.Time) {
+		t.Helper()
+		sess := &model.Session{
+			TokenHash: hash, UserID: uid, CSRFToken: "secret-" + hash,
+			IP: "192.0.2.1", UserAgent: ua, ExpiresAt: exp.Format(time.RFC3339),
+		}
+		if err := st.CreateSession(sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(u1.ID, "a", "ua-a", now.Add(time.Hour))
+	mk(u1.ID, "b", "ua-b", now.Add(time.Hour))
+	mk(u1.ID, "expired", "ua-expired", now.Add(-time.Hour))
+	mk(u2.ID, "other", "ua-other", now.Add(time.Hour))
+
+	sessions, err := st.ListSessions(u1.ID)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("ListSessions = %d, %v", len(sessions), err)
+	}
+	for _, s := range sessions {
+		if s.UserID != u1.ID || s.CSRFToken != "" {
+			t.Fatalf("session = %+v", s)
+		}
+		if s.TokenHash != "a" && s.TokenHash != "b" {
+			t.Fatalf("unexpected session %q", s.TokenHash)
+		}
+	}
+
+	// A user cannot delete somebody else's session through their own list.
+	if err := st.DeleteSessionForUser(u1.ID, "other"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.ListSessions(u2.ID)
+	if err != nil || len(other) != 1 || other[0].TokenHash != "other" {
+		t.Fatalf("other user's session was deleted: %d, %v", len(other), err)
+	}
+
+	// Signing out other devices keeps the current one and clears expired rows.
+	n, err := st.DeleteOtherSessions(u1.ID, "a")
+	if err != nil || n != 2 {
+		t.Fatalf("DeleteOtherSessions = %d, %v", n, err)
+	}
+	sessions, err = st.ListSessions(u1.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].TokenHash != "a" {
+		t.Fatalf("remaining sessions = %d, %v", len(sessions), err)
+	}
+	if err := st.DeleteSessionForUser(u1.ID, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, _ := st.ListSessions(u1.ID); len(sessions) != 0 {
+		t.Fatalf("sessions after delete = %d", len(sessions))
 	}
 }
 

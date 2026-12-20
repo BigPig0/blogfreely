@@ -77,5 +77,37 @@
     </tbody>
   </table>
 </section>
+<section class="panel">
+  <h2>{{t "auth.sessions"}}</h2>
+  <table class="table">
+    <thead><tr><th>{{t "auth.session_device"}}</th><th>{{t "auth.session_ip"}}</th><th>{{t "auth.session_created"}}</th><th>{{t "auth.session_expires"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .Sessions}}
+      <tr>
+        <td>{{excerpt .UserAgent 80}}{{if eq .TokenHash $.CurrentSession}} <span class="badge">{{t "auth.session_current"}}</span>{{end}}</td>
+        <td class="small">{{.IP}}</td>
+        <td>{{datetime .CreatedAt}}</td>
+        <td>{{date .ExpiresAt}}</td>
+        <td>
+          {{if ne .TokenHash $.CurrentSession}}
+          <form method="post" action="{{$base}}/profile/sessions/delete" class="inline-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="token" value="{{.TokenHash}}">
+            <button class="linklike danger" type="submit">{{t "auth.session_revoke"}}</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    {{if not .Sessions}}<tr><td colspan="5" class="muted">{{t "common.none"}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  {{if gt (len .Sessions) 1}}
+  <form method="post" action="{{$base}}/profile/sessions/revoke-others" class="inline-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="btn btn-sm btn-ghost" type="submit">{{t "auth.sessions_revoke_others"}}</button>
+  </form>
+  {{end}}
+</section>
 {{template "adminbarend" .}}
 {{template "footer" .}}{{end}}

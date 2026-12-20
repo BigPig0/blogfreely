@@ -729,34 +729,67 @@ type SearchResult struct {
 	Snippet string
 }
 
-const ftsSnippet = `snippet(posts_fts, 2, char(1), char(2), '…', 28)`
+const (
+	ftsSnippet = `snippet(posts_fts, 2, char(1), char(2), '…', 28)`
+
+	// SearchMaxQueryRunes bounds the work a single search request can ask
+	// SQLite to do. Anything longer is truncated by NormalizeSearchQuery.
+	SearchMaxQueryRunes = 200
+	searchMaxTerms      = 8
+)
+
+// NormalizeSearchQuery trims, collapses whitespace and caps both the number of
+// terms and the total length. Results and counts must use the same normalized
+// string so pagination does not skip or repeat matches.
+func NormalizeSearchQuery(q string) string {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return ""
+	}
+	terms := strings.Fields(q)
+	if len(terms) > searchMaxTerms {
+		terms = terms[:searchMaxTerms]
+	}
+	q = strings.Join(terms, " ")
+	if r := []rune(q); len(r) > SearchMaxQueryRunes {
+		q = strings.TrimSpace(string(r[:SearchMaxQueryRunes]))
+	}
+	return q
+}
 
 // Search uses FTS5 trigram matching for queries of three or more characters
 // and falls back to LIKE for one/two-character CJK queries, which trigram
 // cannot index.
 func (s *Store) Search(q string, limit int) ([]SearchResult, error) {
-	return s.searchPosts(q, 0, limit)
+	out, _, err := s.SearchPage(q, 0, limit, 0)
+	return out, err
 }
 
 // SearchBlog runs the same search restricted to a single blog.
 func (s *Store) SearchBlog(q string, blogID int64, limit int) ([]SearchResult, error) {
-	return s.searchPosts(q, blogID, limit)
+	out, _, err := s.SearchPage(q, blogID, limit, 0)
+	return out, err
 }
 
-func (s *Store) searchPosts(q string, blogID int64, limit int) ([]SearchResult, error) {
-	q = strings.TrimSpace(q)
+// SearchPage returns one page of matches together with the total number of
+// matches, so handlers can render pagination without a second query.
+func (s *Store) SearchPage(q string, blogID int64, limit, offset int) ([]SearchResult, int, error) {
+	q = NormalizeSearchQuery(q)
 	if q == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	blogCond := ""
 	if blogID > 0 {
 		blogCond = " AND p.blog_id=?"
 	}
 	tokens := strings.Fields(q)
-	useFTS := utf8.RuneCountInString(q) >= 3
+	useFTS := true
 	for _, t := range tokens {
 		if utf8.RuneCountInString(t) < 3 {
 			useFTS = false
@@ -769,54 +802,104 @@ func (s *Store) searchPosts(q string, blogID int64, limit int) ([]SearchResult, 
 			phrases = append(phrases, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
 		}
 		match := strings.Join(phrases, " AND ")
-		args := []any{match}
-		if blogID > 0 {
-			args = append(args, blogID)
+		if total, err := s.countFTS(match, blogID); err == nil {
+			out, err := s.selectFTS(match, blogID, blogCond, limit, offset)
+			if err == nil {
+				return out, total, nil
+			}
 		}
-		args = append(args, limit)
-		rows, err := s.DB().Query(`SELECT `+postCols+`,`+ftsSnippet+postFrom+`
-			JOIN posts_fts ON posts_fts.rowid=p.id
-			WHERE posts_fts MATCH ? AND p.status='published'`+blogCond+`
-			ORDER BY bm25(posts_fts, 8.0, 3.0, 1.0) LIMIT ?`, args...)
-		if err == nil {
-			defer rows.Close()
-			var out []SearchResult
-			for rows.Next() {
-				var p model.Post
-				var pinned int
-				var snip string
-				err := rows.Scan(&p.ID, &p.BlogID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
-					&p.ContentMD, &p.ContentHTML, &p.ContentText, &p.Status, &pinned,
-					&p.PublishedAt, &p.ScheduledAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
-					&p.BlogAlias, &p.BlogTitle, &p.AuthorName, &p.Comments, &snip)
-				if err != nil {
-					return nil, err
-				}
-				p.Pinned = pinned == 1
-				out = append(out, SearchResult{Post: &p, Snippet: snip})
-			}
-			if err := rows.Err(); err != nil {
-				return nil, err
-			}
-			posts := make([]*model.Post, len(out))
-			for i := range out {
-				posts[i] = out[i].Post
-			}
-			_ = s.attachTags(posts)
-			return out, nil
-		}
-		// Fall through to LIKE on FTS syntax errors.
+		// Fall through to LIKE on FTS syntax or schema errors.
 	}
 
 	like := "%" + escapeLike(q) + "%"
-	likeArgs := []any{like, like}
-	if blogID > 0 {
-		likeArgs = append(likeArgs, blogID)
+	total, err := s.countLike(like, blogID)
+	if err != nil {
+		return nil, 0, err
 	}
-	likeArgs = append(likeArgs, limit)
+	out, err := s.selectLike(q, like, blogID, blogCond, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+func (s *Store) countFTS(match string, blogID int64) (int, error) {
+	args := []any{match}
+	cond := ""
+	if blogID > 0 {
+		cond = " AND p.blog_id=?"
+		args = append(args, blogID)
+	}
+	var n int
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts_fts
+		JOIN posts p ON p.id=posts_fts.rowid
+		WHERE posts_fts MATCH ? AND p.status='published'`+cond, args...).Scan(&n)
+	return n, err
+}
+
+func (s *Store) selectFTS(match string, blogID int64, blogCond string, limit, offset int) ([]SearchResult, error) {
+	args := []any{match}
+	if blogID > 0 {
+		args = append(args, blogID)
+	}
+	args = append(args, limit, offset)
+	rows, err := s.DB().Query(`SELECT `+postCols+`,`+ftsSnippet+postFrom+`
+		JOIN posts_fts ON posts_fts.rowid=p.id
+		WHERE posts_fts MATCH ? AND p.status='published'`+blogCond+`
+		ORDER BY bm25(posts_fts, 8.0, 3.0, 1.0) LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SearchResult
+	for rows.Next() {
+		var p model.Post
+		var pinned int
+		var snip string
+		err := rows.Scan(&p.ID, &p.BlogID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
+			&p.ContentMD, &p.ContentHTML, &p.ContentText, &p.Status, &pinned,
+			&p.PublishedAt, &p.ScheduledAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
+			&p.BlogAlias, &p.BlogTitle, &p.AuthorName, &p.Comments, &snip)
+		if err != nil {
+			return nil, err
+		}
+		p.Pinned = pinned == 1
+		out = append(out, SearchResult{Post: &p, Snippet: snip})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	posts := make([]*model.Post, len(out))
+	for i := range out {
+		posts[i] = out[i].Post
+	}
+	_ = s.attachTags(posts)
+	return out, nil
+}
+
+func (s *Store) countLike(like string, blogID int64) (int, error) {
+	args := []any{like, like}
+	cond := ""
+	if blogID > 0 {
+		cond = " AND p.blog_id=?"
+		args = append(args, blogID)
+	}
+	var n int
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts p
+		WHERE p.status='published' AND (p.title LIKE ? ESCAPE '\' OR p.content_text LIKE ? ESCAPE '\')`+cond,
+		args...).Scan(&n)
+	return n, err
+}
+
+func (s *Store) selectLike(q, like string, blogID int64, blogCond string, limit, offset int) ([]SearchResult, error) {
+	args := []any{like, like}
+	if blogID > 0 {
+		args = append(args, blogID)
+	}
+	args = append(args, limit, offset)
 	rows, err := s.DB().Query(`SELECT `+postCols+postFrom+`
 		WHERE p.status='published' AND (p.title LIKE ? ESCAPE '\' OR p.content_text LIKE ? ESCAPE '\')`+blogCond+`
-		ORDER BY p.published_at DESC LIMIT ?`, likeArgs...)
+		ORDER BY p.published_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}

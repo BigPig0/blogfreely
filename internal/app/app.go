@@ -253,6 +253,8 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /me/profile/verify", a.adminResendVerification)
 	mux.HandleFunc("POST /me/profile/tokens", a.adminTokenCreate)
 	mux.HandleFunc("POST /me/profile/tokens/delete", a.adminTokenDelete)
+	mux.HandleFunc("POST /me/profile/sessions/delete", a.adminSessionRevoke)
+	mux.HandleFunc("POST /me/profile/sessions/revoke-others", a.adminSessionRevokeOthers)
 
 	// JSON API.
 	mux.HandleFunc("GET /api/v1/me", a.apiMe)

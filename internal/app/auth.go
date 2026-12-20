@@ -460,11 +460,23 @@ func (a *App) adminProfile(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
+	a.renderProfile(w, r, u, "")
+}
+
+func (a *App) renderProfile(w http.ResponseWriter, r *http.Request, u *model.User, apiToken string) {
 	tokens, _ := a.store.ListAPITokens(u.ID)
+	sessions, _ := a.store.ListSessions(u.ID)
+	current := ""
+	if sess := currentSession(r); sess != nil {
+		current = sess.TokenHash
+	}
 	a.render(w, r, 200, "profile", &Page{
-		Title:     a.i18n.T(currentLang(r), "admin.profile"),
-		User:      u,
-		APITokens: tokens,
+		Title:          a.i18n.T(currentLang(r), "admin.profile"),
+		User:           u,
+		APIToken:       apiToken,
+		APITokens:      tokens,
+		CurrentSession: current,
+		Sessions:       sessions,
 	})
 }
 
@@ -580,13 +592,7 @@ func (a *App) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
-	tokens, _ := a.store.ListAPITokens(u.ID)
-	a.render(w, r, 200, "profile", &Page{
-		Title:     a.i18n.T(currentLang(r), "admin.profile"),
-		User:      u,
-		APIToken:  token,
-		APITokens: tokens,
-	})
+	a.renderProfile(w, r, u, token)
 }
 
 func (a *App) adminTokenDelete(w http.ResponseWriter, r *http.Request) {
@@ -597,4 +603,43 @@ func (a *App) adminTokenDelete(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	_ = a.store.DeleteAPIToken(u.ID, name)
 	areaRedirect(w, r, "/profile?ok=admin.deleted")
+}
+
+func (a *App) adminSessionRevoke(w http.ResponseWriter, r *http.Request) {
+	u := a.areaUser(w, r)
+	if u == nil {
+		return
+	}
+	hash := strings.TrimSpace(r.FormValue("token"))
+	if hash == "" || len(hash) > 128 {
+		areaRedirect(w, r, "/profile?err=error.bad_request")
+		return
+	}
+	if sess := currentSession(r); sess != nil && sess.TokenHash == hash {
+		// Signing out the current device uses the regular logout flow.
+		areaRedirect(w, r, "/profile?err=error.bad_request")
+		return
+	}
+	if err := a.store.DeleteSessionForUser(u.ID, hash); err != nil {
+		areaRedirect(w, r, "/profile?err=error.server")
+		return
+	}
+	areaRedirect(w, r, "/profile?ok=auth.session_revoked")
+}
+
+func (a *App) adminSessionRevokeOthers(w http.ResponseWriter, r *http.Request) {
+	u := a.areaUser(w, r)
+	if u == nil {
+		return
+	}
+	sess := currentSession(r)
+	if sess == nil {
+		areaRedirect(w, r, "/profile?err=error.bad_request")
+		return
+	}
+	if _, err := a.store.DeleteOtherSessions(u.ID, sess.TokenHash); err != nil {
+		areaRedirect(w, r, "/profile?err=error.server")
+		return
+	}
+	areaRedirect(w, r, "/profile?ok=auth.sessions_revoked")
 }

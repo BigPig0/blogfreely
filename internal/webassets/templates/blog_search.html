@@ -11,7 +11,7 @@
   {{template "flash" .}}
   {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
   {{if .Query}}
-    <p class="muted">{{t "search.found"}} {{len .Results}} {{t "common.items"}}</p>
+    {{if .Pagination}}<p class="muted">{{t "search.found"}} {{.Pagination.Total}} {{t "common.items"}}</p>{{end}}
     <div class="search-results">
       {{range .Results}}
       <article class="search-result">
@@ -22,6 +22,7 @@
       {{end}}
     </div>
     {{if not .Results}}<p class="empty">{{t "search.no_results"}}</p>{{end}}
+    {{template "pagination" .}}
   {{end}}
 </main>
 {{template "footer" .}}{{end}}

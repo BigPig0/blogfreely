@@ -10,9 +10,13 @@ import (
 	"unicode/utf8"
 
 	"blogfreely/internal/i18n"
+	"blogfreely/internal/store"
 )
 
-const postsPerPage = 10
+const (
+	postsPerPage  = 10
+	searchPerPage = 20
+)
 
 func (a *App) home(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -151,7 +155,7 @@ func (a *App) blogSearch(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := store.NormalizeSearchQuery(r.URL.Query().Get("q"))
 	lang := currentLang(r)
 	p := &Page{
 		Title:       a.i18n.T(lang, "search.title") + " — " + blog.Title,
@@ -160,10 +164,13 @@ func (a *App) blogSearch(w http.ResponseWriter, r *http.Request) {
 		Query:       q,
 	}
 	if q != "" {
-		if utf8.RuneCountInString(q) < 2 {
+		switch {
+		case utf8.RuneCountInString(q) < 2:
 			p.Errors = []string{a.i18n.T(lang, "search.min_chars")}
-		} else {
-			results, err := a.store.SearchBlog(q, blog.ID, 30)
+		case utf8.RuneCountInString(r.URL.Query().Get("q")) > store.SearchMaxQueryRunes:
+			p.Errors = []string{a.i18n.T(lang, "search.query_too_long")}
+		default:
+			results, pag, err := a.searchResults(r, q, blog.ID)
 			if err != nil {
 				a.log.Error("blog search", "err", err)
 				a.renderError(w, r, 500, "error.server")
@@ -173,9 +180,32 @@ func (a *App) blogSearch(w http.ResponseWriter, r *http.Request) {
 				results[i].Snippet = safeSnippet(results[i].Snippet)
 			}
 			p.Results = results
+			p.Pagination = pag
 		}
 	}
 	a.render(w, r, 200, "blog_search", p)
+}
+
+// searchResults fetches one page of search matches. A page number past the
+// end falls back to the last page instead of showing an empty list.
+func (a *App) searchResults(r *http.Request, q string, blogID int64) ([]store.SearchResult, *Pagination, error) {
+	page := pageParam(r)
+	results, total, err := a.store.SearchPage(q, blogID, searchPerPage, (page-1)*searchPerPage)
+	if err != nil {
+		return nil, nil, err
+	}
+	if total > 0 && len(results) == 0 && page > 1 {
+		last := (total + searchPerPage - 1) / searchPerPage
+		if last < 1 {
+			last = 1
+		}
+		results, _, err = a.store.SearchPage(q, blogID, searchPerPage, (last-1)*searchPerPage)
+		if err != nil {
+			return nil, nil, err
+		}
+		page = last
+	}
+	return results, paginate(r, total, searchPerPage, page), nil
 }
 
 func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +373,7 @@ func (a *App) blogTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) searchPage(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := store.NormalizeSearchQuery(r.URL.Query().Get("q"))
 	lang := currentLang(r)
 	p := &Page{
 		Title: a.i18n.T(lang, "search.title") + " — " + a.siteName(),
@@ -358,7 +388,12 @@ func (a *App) searchPage(w http.ResponseWriter, r *http.Request) {
 		a.render(w, r, 200, "search", p)
 		return
 	}
-	results, err := a.store.Search(q, 30)
+	if utf8.RuneCountInString(r.URL.Query().Get("q")) > store.SearchMaxQueryRunes {
+		p.Errors = []string{a.i18n.T(lang, "search.query_too_long")}
+		a.render(w, r, 200, "search", p)
+		return
+	}
+	results, pag, err := a.searchResults(r, q, 0)
 	if err != nil {
 		a.log.Error("search", "err", err)
 		a.renderError(w, r, 500, "error.server")
@@ -368,6 +403,7 @@ func (a *App) searchPage(w http.ResponseWriter, r *http.Request) {
 		results[i].Snippet = safeSnippet(results[i].Snippet)
 	}
 	p.Results = results
+	p.Pagination = pag
 	a.render(w, r, 200, "search", p)
 }
 

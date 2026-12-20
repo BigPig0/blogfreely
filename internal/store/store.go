@@ -302,6 +302,44 @@ func (s *Store) DeleteUserSessions(userID int64) error {
 	return err
 }
 
+// ListSessions returns a user's unexpired sessions, newest first. The CSRF
+// token is deliberately not loaded: only device metadata is needed for the
+// profile page.
+func (s *Store) ListSessions(userID int64) ([]*model.Session, error) {
+	rows, err := s.DB().Query(`SELECT token_hash,user_id,ip,user_agent,created_at,expires_at
+		FROM sessions WHERE user_id=? AND expires_at > ? ORDER BY created_at DESC, token_hash`,
+		userID, nowRFC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Session
+	for rows.Next() {
+		var sess model.Session
+		if err := rows.Scan(&sess.TokenHash, &sess.UserID, &sess.IP, &sess.UserAgent,
+			&sess.CreatedAt, &sess.ExpiresAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &sess)
+	}
+	return out, rows.Err()
+}
+
+// DeleteSessionForUser removes one session only when it belongs to userID.
+func (s *Store) DeleteSessionForUser(userID int64, tokenHash string) error {
+	_, err := s.DB().Exec(`DELETE FROM sessions WHERE token_hash=? AND user_id=?`, tokenHash, userID)
+	return err
+}
+
+// DeleteOtherSessions signs a user out everywhere except keepTokenHash.
+func (s *Store) DeleteOtherSessions(userID int64, keepTokenHash string) (int64, error) {
+	res, err := s.DB().Exec(`DELETE FROM sessions WHERE user_id=? AND token_hash<>?`, userID, keepTokenHash)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *Store) CleanupSessions() error {
 	_, err := s.DB().Exec(`DELETE FROM sessions WHERE expires_at <= ?`, nowRFC())
 	return err
