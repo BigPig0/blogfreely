@@ -323,10 +323,14 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
-	commentsOn := a.store.BoolSetting("comments_enabled", true)
+	commentsOn := blog.CommentsEnabled
 	var parentID int64
 	if v := r.URL.Query().Get("reply"); v != "" {
 		_, _ = fmtSscan(v, &parentID)
+	}
+	var identities []*model.Blog
+	if u != nil {
+		identities, _ = a.store.BlogsByOwner(u.ID)
 	}
 	a.render(w, r, 200, "post", &Page{
 		Title:         post.Title + " — " + blog.Title,
@@ -336,7 +340,8 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		Post:          post,
 		Comments:      comments,
 		CommentsOn:    commentsOn,
-		GuestComments: a.store.BoolSetting("comments_guest", false),
+		GuestComments: blog.CommentsGuest,
+		Identities:    identities,
 		ParentID:      parentID,
 		IsOwner:       isOwner,
 		IsFollowing:   isFollowing,

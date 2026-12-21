@@ -151,25 +151,42 @@ func recoverInterruptedRestore(path string) error {
 // NOT EXISTS does not alter existing databases, so new user policy columns
 // are added explicitly when missing.
 func migrate(database *sql.DB) error {
-	if err := addColumnIfMissing(database, "users", "can_create_blogs", `INTEGER NOT NULL DEFAULT 0`); err != nil {
-		return err
+	for _, m := range []struct {
+		table, column, definition string
+	}{
+		{"users", "can_create_blogs", `INTEGER NOT NULL DEFAULT 0`},
+		{"users", "max_blogs", `INTEGER NOT NULL DEFAULT 1`},
+		{"users", "created_by_admin", `INTEGER NOT NULL DEFAULT 0`},
+		{"posts", "scheduled_at", `TEXT NOT NULL DEFAULT ''`},
+		{"blogs", "comments_enabled", `INTEGER NOT NULL DEFAULT 1`},
+		{"blogs", "comments_guest", `INTEGER NOT NULL DEFAULT 0`},
+		{"blogs", "comments_moderation", `INTEGER NOT NULL DEFAULT 1`},
+	} {
+		added, err := addColumnIfMissing(database, m.table, m.column, m.definition)
+		if err != nil {
+			return err
+		}
+		// The comment switches used to be site-wide settings. Existing blogs
+		// inherit the value that was in effect until they get their own.
+		if added && m.table == "blogs" {
+			if _, err := database.Exec(`UPDATE blogs SET `+m.column+` = CAST((
+				SELECT value FROM settings WHERE key=?
+			) AS INTEGER) WHERE EXISTS (SELECT 1 FROM settings WHERE key=?)`,
+				m.column, m.column); err != nil {
+				return err
+			}
+		}
 	}
-	if err := addColumnIfMissing(database, "users", "max_blogs", `INTEGER NOT NULL DEFAULT 1`); err != nil {
-		return err
-	}
-	if err := addColumnIfMissing(database, "users", "created_by_admin", `INTEGER NOT NULL DEFAULT 0`); err != nil {
-		return err
-	}
-	return addColumnIfMissing(database, "posts", "scheduled_at", `TEXT NOT NULL DEFAULT ''`)
+	return nil
 }
 
 // addColumnIfMissing applies an additive migration. CREATE TABLE IF NOT
 // EXISTS never changes existing tables, so columns added after the first
-// release are created here.
-func addColumnIfMissing(database *sql.DB, table, column, definition string) error {
+// release are created here. It reports whether the column was added.
+func addColumnIfMissing(database *sql.DB, table, column, definition string) (bool, error) {
 	rows, err := database.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
-		return err
+		return false, err
 	}
 	cols := map[string]bool{}
 	for rows.Next() {
@@ -180,20 +197,20 @@ func addColumnIfMissing(database *sql.DB, table, column, definition string) erro
 		)
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		cols[name] = true
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
+		return false, err
 	}
 	rows.Close()
 	if cols[column] {
-		return nil
+		return false, nil
 	}
 	_, err = database.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + definition)
-	return err
+	return err == nil, err
 }
 
 // Verify opens path read-only and checks SQLite integrity, foreign keys and

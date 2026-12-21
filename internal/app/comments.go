@@ -31,7 +31,12 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := post.Path()
-	if !a.store.BoolSetting("comments_enabled", true) {
+	blog, err := a.store.BlogByID(post.BlogID)
+	if err != nil {
+		a.renderError(w, r, 500, "error.server")
+		return
+	}
+	if !blog.CommentsEnabled {
 		http.Redirect(w, r, back+"?err=post.comment_closed", http.StatusSeeOther)
 		return
 	}
@@ -46,7 +51,7 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	if user == nil && !a.store.BoolSetting("comments_guest", false) {
+	if user == nil && !blog.CommentsGuest {
 		http.Redirect(w, r, "/login?next="+urlQuery(back), http.StatusSeeOther)
 		return
 	}
@@ -60,7 +65,12 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 	}
 	name, email, website := "", "", ""
 	if user != nil {
-		name = user.Name()
+		ident, ok := a.commentIdentity(r, user, blog)
+		if !ok {
+			http.Redirect(w, r, back+"?err=error.forbidden", http.StatusSeeOther)
+			return
+		}
+		name = commentAuthorName(user, ident)
 		email = user.Email
 	} else {
 		name = strings.TrimSpace(r.FormValue("author_name"))
@@ -90,7 +100,7 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status := "approved"
-	if a.store.BoolSetting("comments_moderation", true) {
+	if blog.CommentsModeration {
 		status = "pending"
 	}
 	// Guests who paste a link farm are almost always spammers. Hold the
@@ -215,9 +225,11 @@ func (a *App) adminComments(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
+	identities, _ := a.store.BlogsByOwner(u.ID)
 	a.render(w, r, 200, "admin_comments", &Page{
 		Title:      a.i18n.T(currentLang(r), "admin.comments"),
 		Comments:   comments,
+		Identities: identities,
 		Pagination: paginate(r, total, per, page),
 		Query:      status,
 		Stats:      map[string]int{"pending": pending},
@@ -291,11 +303,21 @@ func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/comments?err=error.required")
 		return
 	}
+	post, _ := a.store.PostByID(parent.PostID)
+	var postBlog *model.Blog
+	if post != nil {
+		postBlog, _ = a.store.BlogByID(post.BlogID)
+	}
+	ident, ok := a.commentIdentity(r, u, postBlog)
+	if !ok {
+		areaRedirect(w, r, "/comments?err=error.forbidden")
+		return
+	}
 	c := &model.Comment{
 		PostID:      parent.PostID,
 		ParentID:    parent.ID,
 		UserID:      u.ID,
-		AuthorName:  u.Name(),
+		AuthorName:  commentAuthorName(u, ident),
 		AuthorEmail: u.Email,
 		Content:     a.md.RenderComment(content),
 		Status:      "approved",
@@ -304,12 +326,73 @@ func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/comments?err=error.server")
 		return
 	}
-	post, _ := a.store.PostByID(parent.PostID)
 	if post != nil {
 		a.invalidateBlogPages(r, post.BlogAlias)
 		a.notifyComment(post, c)
 	}
 	areaRedirect(w, r, "/comments?ok=admin.saved")
+}
+
+// commentIdentity resolves the blog name a signed-in commenter wants to use.
+// An explicitly submitted blog_id must belong to the user; otherwise the form
+// default is the post's own blog (when owned) or the user's first blog.
+func (a *App) commentIdentity(r *http.Request, u *model.User, postBlog *model.Blog) (*model.Blog, bool) {
+	identities, _ := a.store.BlogsByOwner(u.ID)
+	if raw := strings.TrimSpace(r.FormValue("blog_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, false
+		}
+		b := pickOwnedBlog(identities, id, "")
+		if b == nil {
+			return nil, false
+		}
+		return b, true
+	}
+	return defaultCommentBlog(u, identities, postBlog), true
+}
+
+// pickOwnedBlog finds one of the user's blogs by id or alias. It only ever
+// considers blogs the user owns, so a forged form value cannot borrow another
+// account's name.
+func pickOwnedBlog(blogs []*model.Blog, id int64, alias string) *model.Blog {
+	for _, b := range blogs {
+		if id > 0 && b.ID == id {
+			return b
+		}
+		if alias != "" && strings.EqualFold(b.Alias, alias) {
+			return b
+		}
+	}
+	return nil
+}
+
+// defaultCommentBlog prefers the blog the commented post belongs to when the
+// user owns it, otherwise the user's first blog.
+func defaultCommentBlog(user *model.User, blogs []*model.Blog, postBlog *model.Blog) *model.Blog {
+	if user != nil && postBlog != nil && postBlog.OwnerID == user.ID {
+		for _, b := range blogs {
+			if b.ID == postBlog.ID {
+				return b
+			}
+		}
+	}
+	if len(blogs) > 0 {
+		return blogs[0]
+	}
+	return nil
+}
+
+// commentAuthorName is the public author name: the blog title, falling back
+// to the account name only for accounts that own no blog.
+func commentAuthorName(u *model.User, b *model.Blog) string {
+	if b != nil && strings.TrimSpace(b.Title) != "" {
+		return strings.TrimSpace(b.Title)
+	}
+	if u != nil {
+		return u.Name()
+	}
+	return ""
 }
 
 var linkPattern = regexp.MustCompile(`(?i)https?://|\bwww\.`)

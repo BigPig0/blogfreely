@@ -62,8 +62,13 @@
 <footer class="site-footer">
   <div class="wrap footer-inner">
     <div>
+      {{if .Blog}}
+      <strong><a href="/{{.Blog.Alias}}/">{{.Blog.Title}}</a></strong>
+      <p class="muted">{{.Blog.Description}}</p>
+      {{else}}
       <strong>{{.SiteName}}</strong>
       <p class="muted">{{.SiteDescription}}</p>
+      {{end}}
     </div>
     <div class="footer-links">
       <a href="/feed.xml">{{t "nav.feed"}}</a>

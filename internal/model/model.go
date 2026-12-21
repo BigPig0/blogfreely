@@ -54,6 +54,15 @@ type Blog struct {
 	CreatedAt    string
 	UpdatedAt    string
 
+	// Per-blog comment switches. CommentsSet distinguishes a new blog whose
+	// explicit switches are all off from one that was not configured yet
+	// (for example a model.Blog literal in older code); CreateBlog applies
+	// the historic defaults when it is false.
+	CommentsEnabled    bool
+	CommentsGuest      bool
+	CommentsModeration bool
+	CommentsSet        bool
+
 	// Joined fields
 	OwnerName  string
 	PostCount  int

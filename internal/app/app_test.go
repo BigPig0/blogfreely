@@ -197,6 +197,50 @@ func (s *testSite) createMember(t *testing.T, username, password string) *model.
 	return u
 }
 
+func (s *testSite) createBlog(t *testing.T, ownerID int64, alias, title, description string) *model.Blog {
+	t.Helper()
+	b := &model.Blog{OwnerID: ownerID, Alias: alias, Title: title, Description: description, Language: "en"}
+	id, err := s.store.CreateBlog(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ID = id
+	return b
+}
+
+func (s *testSite) createPost(t *testing.T, blog *model.Blog, authorID int64, slug, title string) *model.Post {
+	t.Helper()
+	post := &model.Post{
+		BlogID: blog.ID, AuthorID: authorID, Slug: slug, Title: title,
+		ContentHTML: "<p>body</p>", ContentText: "body",
+		Status: "published", PublishedAt: "2026-01-01T00:00:00Z",
+	}
+	id, err := s.store.CreatePost(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.ID = id
+	post.BlogAlias = blog.Alias
+	return post
+}
+
+func setBlogComments(t *testing.T, site *testSite, blog *model.Blog, enabled, guest, moderation bool) {
+	t.Helper()
+	b, err := site.store.BlogByID(blog.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.CommentsEnabled = enabled
+	b.CommentsGuest = guest
+	b.CommentsModeration = moderation
+	if err := site.store.UpdateBlog(b); err != nil {
+		t.Fatal(err)
+	}
+	blog.CommentsEnabled = enabled
+	blog.CommentsGuest = guest
+	blog.CommentsModeration = moderation
+}
+
 func TestHealthz(t *testing.T) {
 	site := newTestSite(t)
 	resp, body := site.get(t, "/healthz")
@@ -495,38 +539,396 @@ func TestCSRFExemptionDoesNotCoverComments(t *testing.T) {
 	}
 }
 
-func TestMemberCannotChangeSiteCommentSettings(t *testing.T) {
+func TestMemberCanChangeOwnBlogCommentSettings(t *testing.T) {
 	site := newTestSite(t)
-	site.bootstrap(t)
-	site.createMember(t, "member", "member-password")
+	admin := site.bootstrap(t)
+	member := site.createMember(t, "member", "member-password")
+	blog := site.createBlog(t, member.ID, "member-blog", "Member Blog", "Old description")
+	if !blog.CommentsEnabled || blog.CommentsGuest || !blog.CommentsModeration {
+		t.Fatalf("new blog comment defaults = enabled:%v guest:%v moderation:%v",
+			blog.CommentsEnabled, blog.CommentsGuest, blog.CommentsModeration)
+	}
 	site.loginAs(t, "member", "member-password")
 	csrf := site.csrfFrom(t, "/me/blogs")
-	resp, _ := site.postForm(t, "/me/blogs/comments", url.Values{
+	resp, body := site.postForm(t, "/me/blogs/"+strconv.FormatInt(blog.ID, 10), url.Values{
+		"csrf":                {csrf},
+		"title":               {"Member Blog"},
+		"description":         {"New description"},
+		"theme":               {"dark"},
+		"language":            {"en"},
+		"comments_enabled":    {"0"},
+		"comments_guest":      {"1"},
+		"comments_moderation": {"0"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("update blog status = %d: %s", resp.StatusCode, body)
+	}
+	updated, err := site.store.BlogByID(blog.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Description != "New description" || updated.CommentsEnabled ||
+		!updated.CommentsGuest || updated.CommentsModeration {
+		t.Fatalf("updated blog = %+v", updated)
+	}
+
+	adminBlogs, err := site.store.BlogsByOwner(admin.ID)
+	if err != nil || len(adminBlogs) == 0 {
+		t.Fatalf("admin blogs: %v", err)
+	}
+	resp, _ = site.postForm(t, "/me/blogs/"+strconv.FormatInt(adminBlogs[0].ID, 10), url.Values{
 		"csrf":             {csrf},
+		"title":            {"Hijacked"},
 		"comments_enabled": {"0"},
 	})
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("member comment settings status = %d, want 403", resp.StatusCode)
+		t.Fatalf("foreign blog update status = %d, want 403", resp.StatusCode)
 	}
-	if got := site.store.Setting("comments_enabled", ""); got != "1" {
-		t.Fatalf("comments_enabled = %q, want unchanged", got)
+	unchanged, err := site.store.BlogByID(adminBlogs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Title == "Hijacked" || !unchanged.CommentsEnabled {
+		t.Fatalf("foreign blog update changed %+v", unchanged)
 	}
 }
 
-func TestAdminCanChangeSiteCommentSettings(t *testing.T) {
+func TestBlogCommentSettingsControlEachBlog(t *testing.T) {
 	site := newTestSite(t)
-	site.bootstrap(t)
-	site.login(t)
-	csrf := site.csrfFrom(t, "/me/blogs")
-	resp, _ := site.postForm(t, "/me/blogs/comments", url.Values{
-		"csrf":             {csrf},
-		"comments_enabled": {"0"},
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatalf("blogs: %v", err)
+	}
+	openBlog := blogs[0]
+	quietBlog := site.createBlog(t, user.ID, "quiet", "Quiet Blog", "")
+	openPost := site.createPost(t, openBlog, user.ID, "open-post", "Open post")
+	quietPost := site.createPost(t, quietBlog, user.ID, "quiet-post", "Quiet post")
+	setBlogComments(t, site, openBlog, true, true, false)
+	setBlogComments(t, site, quietBlog, false, true, false)
+
+	client := site.client
+	resp, body := getWith(t, client, site.server.URL+openPost.Path(), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `name="csrf" value="`) {
+		t.Fatalf("guest-open post status=%d csrf=%v", resp.StatusCode, strings.Contains(body, `name="csrf"`))
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("guest-open post Cache-Control = %q, want no-store", cc)
+	}
+	csrf := csrfInput.FindStringSubmatch(body)
+	if len(csrf) != 2 {
+		t.Fatal("guest-open post has no CSRF token")
+	}
+	resp, body = getWith(t, client, site.server.URL+quietPost.Path(), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("closed post status = %d", resp.StatusCode)
+	}
+	if strings.Contains(body, `name="csrf"`) {
+		t.Fatal("post on blog with guest comments disabled still renders a guest form token")
+	}
+
+	resp, body = site.postForm(t, "/comment/"+openBlog.Alias+"/"+strconv.FormatInt(openPost.ID, 10), url.Values{
+		"csrf":         {csrf[1]},
+		"author_name":  {"Guest"},
+		"author_email": {"guest@example.com"},
+		"content":      {"approved right away"},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("admin comment settings status = %d", resp.StatusCode)
+		t.Fatalf("open blog comment status = %d: %s", resp.StatusCode, body)
 	}
-	if got := site.store.Setting("comments_enabled", ""); got != "0" {
-		t.Fatalf("comments_enabled = %q", got)
+	var status string
+	if err := site.store.DB().QueryRow(`SELECT status FROM comments WHERE post_id=?`, openPost.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "approved" {
+		t.Fatalf("open blog comment status = %q, want approved", status)
+	}
+
+	resp, _ = site.postForm(t, "/comment/"+quietBlog.Alias+"/"+strconv.FormatInt(quietPost.ID, 10), url.Values{
+		"csrf":         {csrf[1]},
+		"author_name":  {"Guest"},
+		"author_email": {"guest@example.com"},
+		"content":      {"should be rejected"},
+	})
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "post.comment_closed") {
+		t.Fatalf("closed blog comment redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	var n int
+	if err := site.store.DB().QueryRow(`SELECT COUNT(*) FROM comments WHERE post_id=?`, quietPost.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("closed blog stored %d comments", n)
+	}
+}
+
+func TestFooterShowsCurrentBlogIdentity(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	second := site.createBlog(t, user.ID, "second", "Second Blog", "Second description")
+	post := site.createPost(t, second, user.ID, "second-post", "Second post")
+
+	client := freshClient()
+	for _, path := range []string{"/" + second.Alias + "/", post.Path()} {
+		resp, body := getWith(t, client, site.server.URL+path, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d", path, resp.StatusCode)
+		}
+		if !strings.Contains(body, `<strong><a href="/second/">Second Blog</a></strong>`) ||
+			!strings.Contains(body, `<p class="muted">Second description</p>`) {
+			t.Fatalf("%s footer does not show the current blog identity", path)
+		}
+		if strings.Contains(body, `<strong>Test Site</strong>`) {
+			t.Fatalf("%s footer still uses the site-wide first blog name", path)
+		}
+	}
+	_, body := getWith(t, client, site.server.URL+"/", nil)
+	if !strings.Contains(body, `<strong>Test Site</strong>`) {
+		t.Fatal("home footer lost the site identity")
+	}
+}
+
+func TestPostAuthorNameUsesBlogTitle(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	second := site.createBlog(t, user.ID, "second", "Second Blog", "")
+	post := site.createPost(t, second, user.ID, "authored", "Authored")
+	got, err := site.store.PostByID(post.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AuthorName != second.Title {
+		t.Fatalf("Post.AuthorName = %q, want blog title %q", got.AuthorName, second.Title)
+	}
+	client := freshClient()
+	_, body := getWith(t, client, site.server.URL+post.Path(), nil)
+	if !strings.Contains(body, `<meta property="article:author" content="Second Blog">`) ||
+		!strings.Contains(body, `"name":"Second Blog"`) {
+		t.Fatal("structured data author does not use the blog title")
+	}
+
+	raw := "author-token"
+	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw)); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := site.postJSON(t, "/api/v1/posts", raw, map[string]any{
+		"blog": second.Alias, "title": "API authored", "body": "body", "status": "published",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("API create status = %d: %s", resp.StatusCode, body)
+	}
+	var created struct {
+		ID  int64  `json:"id"`
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatal(err)
+	}
+	_, body = getWith(t, client, site.server.URL+created.URL, nil)
+	if !strings.Contains(body, `"name":"Second Blog"`) {
+		t.Fatal("API-created post author does not use the blog title")
+	}
+	if strings.Contains(body, `"name":"`+user.Name()+`"`) {
+		t.Fatal("post author leaked the account display name")
+	}
+}
+
+func TestCommentIdentityUsesSelectedOwnedBlog(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	second := site.createBlog(t, admin.ID, "second", "Second Blog", "")
+	blogs, err := site.store.BlogsByOwner(admin.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatalf("admin blogs: %v", err)
+	}
+	var first *model.Blog
+	for _, b := range blogs {
+		if b.ID != second.ID {
+			first = b
+			break
+		}
+	}
+	if first == nil {
+		t.Fatal("bootstrap blog not found")
+	}
+	post := site.createPost(t, first, admin.ID, "identity-post", "Identity post")
+	other := site.createMember(t, "other", "other-password")
+	otherBlog := site.createBlog(t, other.ID, "other", "Other Blog", "")
+
+	site.login(t)
+	resp, body := site.get(t, post.Path())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, `<select name="blog_id">`) ||
+		!strings.Contains(body, ">Second Blog</option>") ||
+		!strings.Contains(body, ">"+first.Title+"</option>") {
+		t.Fatal("comment form does not list the user's blogs")
+	}
+	if strings.Contains(body, ">Other Blog</option>") {
+		t.Fatal("comment form lists another user's blog")
+	}
+	csrf := csrfInput.FindStringSubmatch(body)
+	if len(csrf) != 2 {
+		t.Fatal("no CSRF token on post page")
+	}
+	endpoint := "/comment/" + first.Alias + "/" + strconv.FormatInt(post.ID, 10)
+	resp, body = site.postForm(t, endpoint, url.Values{
+		"csrf":    {csrf[1]},
+		"blog_id": {strconv.FormatInt(second.ID, 10)},
+		"content": {"comment as second"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("comment status = %d: %s", resp.StatusCode, body)
+	}
+	resp, _ = site.postForm(t, endpoint, url.Values{
+		"csrf":    {csrf[1]},
+		"content": {"default identity"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("default identity comment status = %d", resp.StatusCode)
+	}
+	resp, _ = site.postForm(t, endpoint, url.Values{
+		"csrf":    {csrf[1]},
+		"blog_id": {strconv.FormatInt(otherBlog.ID, 10)},
+		"content": {"forged identity"},
+	})
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "error.forbidden") {
+		t.Fatalf("forged identity redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	rows, err := site.store.DB().Query(`SELECT id,author_name,content FROM comments WHERE post_id=? ORDER BY id`, post.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	var firstCommentID int64
+	for rows.Next() {
+		var id int64
+		var name, content string
+		if err := rows.Scan(&id, &name, &content); err != nil {
+			t.Fatal(err)
+		}
+		if firstCommentID == 0 {
+			firstCommentID = id
+		}
+		names = append(names, name)
+	}
+	rows.Close()
+	if len(names) != 2 || names[0] != second.Title || names[1] != first.Title {
+		t.Fatalf("comment author names = %v, want [%s %s]", names, second.Title, first.Title)
+	}
+
+	// Admin reply uses the selected owned identity as well.
+	replyCSRF := site.csrfFrom(t, "/me/comments")
+	replyEndpoint := "/me/comments/" + strconv.FormatInt(firstCommentID, 10) + "/reply"
+	resp, body = site.postForm(t, replyEndpoint, url.Values{
+		"csrf":    {replyCSRF},
+		"blog_id": {strconv.FormatInt(second.ID, 10)},
+		"content": {"reply as second"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reply status = %d: %s", resp.StatusCode, body)
+	}
+	resp, _ = site.postForm(t, replyEndpoint, url.Values{
+		"csrf":    {replyCSRF},
+		"blog_id": {strconv.FormatInt(otherBlog.ID, 10)},
+		"content": {"forged reply"},
+	})
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "error.forbidden") {
+		t.Fatalf("forged reply redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	var replyAuthor string
+	if err := site.store.DB().QueryRow(`SELECT author_name FROM comments WHERE parent_id=?`, firstCommentID).Scan(&replyAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if replyAuthor != second.Title {
+		t.Fatalf("reply author = %q, want %q", replyAuthor, second.Title)
+	}
+}
+
+func TestBlogDeletionRemovesBlogContent(t *testing.T) {
+	site := newTestSite(t)
+	user := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(user.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	keep := blogs[0]
+	keepPost := site.createPost(t, keep, user.ID, "keep", "Keep")
+	doomed := site.createBlog(t, user.ID, "doomed", "Doomed Blog", "")
+	post := site.createPost(t, doomed, user.ID, "doomed-post", "Doomed")
+	commentID, err := site.store.CreateComment(&model.Comment{
+		PostID: post.ID, UserID: user.ID, AuthorName: doomed.Title,
+		Content: "<p>bye</p>", Status: "approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := site.store.FollowBlog(user.ID, doomed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	site.login(t)
+	csrf := site.csrfFrom(t, "/me/blogs")
+	resp, body := site.postForm(t, "/me/blogs/"+strconv.FormatInt(doomed.ID, 10)+"/delete", url.Values{
+		"csrf": {csrf},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("delete blog status = %d: %s", resp.StatusCode, body)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/me/blogs?ok=admin.deleted" {
+		t.Fatalf("delete redirect = %q", loc)
+	}
+	if _, err := site.store.BlogByID(doomed.ID); err == nil {
+		t.Fatal("deleted blog still exists")
+	}
+	if _, err := site.store.PostByID(post.ID); err == nil {
+		t.Fatal("deleted blog post still exists")
+	}
+	if _, err := site.store.CommentByID(commentID); err == nil {
+		t.Fatal("deleted blog comment still exists")
+	}
+	if follows, err := site.store.IsFollowing(user.ID, doomed.ID); err != nil || follows {
+		t.Fatalf("deleted blog follow = %v, %v", follows, err)
+	}
+	if _, err := site.store.PostByID(keepPost.ID); err != nil {
+		t.Fatalf("unrelated post was deleted: %v", err)
+	}
+	resp, _ = site.get(t, "/doomed/")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("deleted blog page status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestBlogDeletionPermissions(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	adminBlogs, err := site.store.BlogsByOwner(admin.ID)
+	if err != nil || len(adminBlogs) == 0 {
+		t.Fatal(err)
+	}
+	member := site.createMember(t, "member", "member-password")
+	memberBlog := site.createBlog(t, member.ID, "member-blog", "Member Blog", "")
+	site.loginAs(t, "member", "member-password")
+	csrf := site.csrfFrom(t, "/me/blogs")
+
+	resp, _ := site.postForm(t, "/me/blogs/"+strconv.FormatInt(adminBlogs[0].ID, 10)+"/delete", url.Values{
+		"csrf": {csrf},
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member deleting foreign blog status = %d, want 403", resp.StatusCode)
+	}
+	if _, err := site.store.BlogByID(adminBlogs[0].ID); err != nil {
+		t.Fatalf("foreign blog was deleted: %v", err)
+	}
+	resp, _ = site.postForm(t, "/me/blogs/"+strconv.FormatInt(memberBlog.ID, 10)+"/delete", url.Values{
+		"csrf": {csrf},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("member deleting own blog status = %d", resp.StatusCode)
+	}
+	if _, err := site.store.BlogByID(memberBlog.ID); err == nil {
+		t.Fatal("member's own blog was not deleted")
 	}
 }
 
@@ -825,9 +1227,7 @@ func TestGuestLinkFarmIsHeldForReview(t *testing.T) {
 	}
 	post.ID = id
 	post.BlogAlias = blog.Alias
-	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
-		t.Fatal(err)
-	}
+	setBlogComments(t, site, blog, true, true, true)
 	path := post.Path()
 	csrf := site.csrfFrom(t, path)
 	content := "buy http://a.example http://b.example http://c.example http://d.example"
@@ -868,9 +1268,7 @@ func TestDuplicateGuestCommentIsIgnored(t *testing.T) {
 	}
 	post.ID = id
 	post.BlogAlias = blog.Alias
-	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
-		t.Fatal(err)
-	}
+	setBlogComments(t, site, blog, true, true, true)
 	csrf := site.csrfFrom(t, post.Path())
 	values := url.Values{
 		"csrf":         {csrf},

@@ -263,10 +263,21 @@ func (a *App) issuesCSRFCookie(r *http.Request) bool {
 	if !isPublicPagePath(r.URL.Path) {
 		return true
 	}
-	// Guest comments only need a token on an article page that actually
-	// renders the comment form. Issuing it for every public page would add
-	// Set-Cookie to cacheable pages.
-	return a.store.BoolSetting("comments_guest", false) && guestCommentFormPath(r.URL.Path)
+	// Guest comments only need a token on an article page whose blog actually
+	// accepts them. Issuing it for every public page would add Set-Cookie to
+	// cacheable pages.
+	return a.guestCommentsEnabled(r.URL.Path)
+}
+
+// guestCommentsEnabled reports whether path is an article page of a blog
+// that currently allows guest comments.
+func (a *App) guestCommentsEnabled(path string) bool {
+	if !guestCommentFormPath(path) {
+		return false
+	}
+	alias := strings.SplitN(strings.Trim(path, "/"), "/", 2)[0]
+	b, err := a.store.BlogByAlias(alias)
+	return err == nil && b.CommentsEnabled && b.CommentsGuest
 }
 
 // guestCommentFormPath reports whether path is a public article page, the

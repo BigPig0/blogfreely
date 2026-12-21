@@ -16,20 +16,26 @@ import (
 
 const blogCols = `b.id,b.owner_id,b.alias,b.title,b.description,b.theme,b.custom_css,b.language,
 	b.ap_enabled,b.ap_private_key,b.ap_public_key,b.created_at,b.updated_at,
+	b.comments_enabled,b.comments_guest,b.comments_moderation,
 	COALESCE(NULLIF(u.display_name,''),u.username),u.email,
 	(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published'),
 	(SELECT COUNT(*) FROM blog_follows f WHERE f.blog_id=b.id)`
 
 func scanBlog(sc scanner) (*model.Blog, error) {
 	var b model.Blog
-	var ap int
+	var ap, ce, cg, cm int
 	err := sc.Scan(&b.ID, &b.OwnerID, &b.Alias, &b.Title, &b.Description, &b.Theme,
 		&b.CustomCSS, &b.Language, &ap, &b.APPrivateKey, &b.APPublicKey,
-		&b.CreatedAt, &b.UpdatedAt, &b.OwnerName, &b.OwnerEmail, &b.PostCount, &b.Followers)
+		&b.CreatedAt, &b.UpdatedAt, &ce, &cg, &cm,
+		&b.OwnerName, &b.OwnerEmail, &b.PostCount, &b.Followers)
 	if err != nil {
 		return nil, err
 	}
 	b.APEnabled = ap == 1
+	b.CommentsEnabled = ce == 1
+	b.CommentsGuest = cg == 1
+	b.CommentsModeration = cm == 1
+	b.CommentsSet = true
 	return &b, nil
 }
 
@@ -38,11 +44,20 @@ func (s *Store) CreateBlog(b *model.Blog) (int64, error) {
 	if b.Theme == "" {
 		b.Theme = "default"
 	}
+	if !b.CommentsSet {
+		b.CommentsEnabled = true
+		b.CommentsGuest = false
+		b.CommentsModeration = true
+		b.CommentsSet = true
+	}
 	res, err := s.DB().Exec(`INSERT INTO blogs(owner_id,alias,title,description,theme,custom_css,
-		language,ap_enabled,ap_private_key,ap_public_key,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		language,ap_enabled,ap_private_key,ap_public_key,comments_enabled,comments_guest,
+		comments_moderation,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		b.OwnerID, b.Alias, b.Title, b.Description, b.Theme, b.CustomCSS,
-		b.Language, boolInt(b.APEnabled), b.APPrivateKey, b.APPublicKey, now, now)
+		b.Language, boolInt(b.APEnabled), b.APPrivateKey, b.APPublicKey,
+		boolInt(b.CommentsEnabled), boolInt(b.CommentsGuest), boolInt(b.CommentsModeration),
+		now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -93,8 +108,11 @@ func (s *Store) ListBlogs() ([]*model.Blog, error) {
 
 func (s *Store) UpdateBlog(b *model.Blog) error {
 	_, err := s.DB().Exec(`UPDATE blogs SET title=?, description=?, theme=?, custom_css=?,
-		language=?, ap_enabled=?, updated_at=? WHERE id=?`,
-		b.Title, b.Description, b.Theme, b.CustomCSS, b.Language, boolInt(b.APEnabled), nowRFC(), b.ID)
+		language=?, ap_enabled=?, comments_enabled=?, comments_guest=?, comments_moderation=?,
+		updated_at=? WHERE id=?`,
+		b.Title, b.Description, b.Theme, b.CustomCSS, b.Language, boolInt(b.APEnabled),
+		boolInt(b.CommentsEnabled), boolInt(b.CommentsGuest), boolInt(b.CommentsModeration),
+		nowRFC(), b.ID)
 	return err
 }
 
@@ -118,7 +136,7 @@ func (s *Store) DeleteBlog(id int64) error {
 
 const postCols = `p.id,p.blog_id,p.author_id,p.slug,p.title,p.summary,p.content_md,p.content_html,
 	p.content_text,p.status,p.pinned,p.published_at,p.scheduled_at,p.created_at,p.updated_at,p.ap_id,p.ap_delivered_at,
-	b.alias,b.title,COALESCE(NULLIF(u.display_name,''),u.username),
+	b.alias,b.title,b.title,
 	(SELECT COUNT(*) FROM comments c WHERE c.post_id=p.id AND c.status='approved')`
 
 const postFrom = ` FROM posts p JOIN blogs b ON b.id=p.blog_id JOIN users u ON u.id=p.author_id `

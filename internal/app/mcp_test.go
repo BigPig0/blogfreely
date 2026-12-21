@@ -285,3 +285,71 @@ func TestMCPMemberPermissions(t *testing.T) {
 		t.Fatalf("pending comment leaked into approved list: %q", text)
 	}
 }
+
+func TestMCPCommentIdentitySelection(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	adminToken := apiTokenFor(t, site, admin.ID, "identity-agent")
+	blogs, err := site.store.BlogsByOwner(admin.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	first := blogs[0]
+	second := site.createBlog(t, admin.ID, "second", "Second Blog", "")
+
+	text, isErr := mcpTool(t, site, adminToken, "create_post", map[string]any{
+		"blog": first.Alias, "title": "MCP identity", "content": "body",
+	})
+	if isErr {
+		t.Fatalf("create_post failed: %s", text)
+	}
+	var created struct {
+		Slug string `json:"slug"`
+	}
+	if err := json.Unmarshal([]byte(text), &created); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = mcpTool(t, site, adminToken, "create_comment", map[string]any{
+		"blog": first.Alias, "slug": created.Slug, "content": "as second", "as": second.Alias,
+	})
+	if isErr {
+		t.Fatalf("create_comment as second failed: %s", text)
+	}
+	text, isErr = mcpTool(t, site, adminToken, "create_comment", map[string]any{
+		"blog": first.Alias, "slug": created.Slug, "content": "as default",
+	})
+	if isErr {
+		t.Fatalf("create_comment default failed: %s", text)
+	}
+
+	other := site.createMember(t, "other", "other-password")
+	site.createBlog(t, other.ID, "other-blog", "Other Blog", "")
+	text, isErr = mcpTool(t, site, adminToken, "create_comment", map[string]any{
+		"blog": first.Alias, "slug": created.Slug, "content": "forged", "as": "other-blog",
+	})
+	if !isErr || !strings.Contains(text, "does not belong") {
+		t.Fatalf("foreign identity comment = %q (err=%v)", text, isErr)
+	}
+
+	text, isErr = mcpTool(t, site, adminToken, "list_comments", map[string]any{
+		"blog": first.Alias, "slug": created.Slug,
+	})
+	if isErr {
+		t.Fatalf("list_comments failed: %s", text)
+	}
+	var comments []struct {
+		Author  string `json:"author"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(text), &comments); err != nil {
+		t.Fatalf("decode comments %q: %v", text, err)
+	}
+	byContent := map[string]string{}
+	for _, c := range comments {
+		byContent[strings.TrimSpace(c.Content)] = c.Author
+	}
+	if len(byContent) != 2 || byContent["<p>as second</p>"] != second.Title ||
+		byContent["<p>as default</p>"] != first.Title {
+		t.Fatalf("comment authors = %v (other account %q)", byContent, other.Name())
+	}
+}

@@ -81,7 +81,7 @@ func (a *App) adminPostRevisionRestore(w http.ResponseWriter, r *http.Request) {
 	if blog, err := a.store.BlogByID(p.BlogID); err == nil {
 		p.BlogAlias = blog.Alias
 		p.BlogTitle = blog.Title
-		p.AuthorName = u.Name()
+		p.AuthorName = blog.Title
 		a.invalidateBlogPages(r, blog.Alias)
 		if p.Status == "published" {
 			a.onPostPublished(r, p, blog, false)

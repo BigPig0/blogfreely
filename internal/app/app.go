@@ -242,8 +242,8 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /me/comments/{id}/reply", a.adminCommentReply)
 	mux.HandleFunc("GET /me/blogs", a.adminBlogs)
 	mux.HandleFunc("POST /me/blogs", a.adminBlogCreate)
-	mux.HandleFunc("POST /me/blogs/comments", a.meBlogCommentsSave)
 	mux.HandleFunc("POST /me/blogs/{id}", a.adminBlogUpdate)
+	mux.HandleFunc("POST /me/blogs/{id}/delete", a.adminBlogDelete)
 	mux.HandleFunc("GET /me/media", a.adminMedia)
 	mux.HandleFunc("POST /me/upload", a.adminUpload)
 	mux.HandleFunc("POST /me/media/{id}/delete", a.adminMediaDelete)
@@ -362,9 +362,6 @@ func (a *App) seedSettings() error {
 		"site_description":         a.cfg.SiteDescription,
 		"default_language":         a.cfg.DefaultLanguage,
 		"default_theme":            "default",
-		"comments_enabled":         "1",
-		"comments_guest":           "0",
-		"comments_moderation":      "1",
 		"registration_open":        boolString(a.cfg.RegistrationOpen),
 		"registration_daily_limit": "30",
 		"daily_post_limit":         "100",

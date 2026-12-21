@@ -178,7 +178,7 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 	p.ID = id
 	p.BlogAlias = blog.Alias
 	p.BlogTitle = blog.Title
-	p.AuthorName = u.Name()
+	p.AuthorName = blog.Title
 	_ = a.store.SetPostTags(id, in.Tags)
 	a.invalidateBlogPages(r, blog.Alias)
 	if status == "published" {
@@ -403,7 +403,7 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 	p.ID = id
 	p.BlogAlias = b.Alias
 	p.BlogTitle = b.Title
-	p.AuthorName = u.Name()
+	p.AuthorName = b.Title
 	a.invalidateBlogPages(r, b.Alias)
 	a.onPostPublished(r, p, b, true)
 	writeJSON(w, 201, map[string]any{"code": 201, "data": map[string]any{

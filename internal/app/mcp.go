@@ -258,7 +258,7 @@ func mcpTools() []map[string]any {
 		},
 		{
 			"name":        "create_comment",
-			"description": "Post a comment (as the authenticated user) under a published post identified by blog alias and slug.",
+			"description": "Post a comment under a published post identified by blog alias and slug. The author name is the title of one of the authenticated user's blogs.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"blog", "slug", "content"},
@@ -267,6 +267,7 @@ func mcpTools() []map[string]any {
 					"slug":      map[string]any{"type": "string"},
 					"content":   map[string]any{"type": "string", "description": "Comment text (Markdown accepted)"},
 					"parent_id": map[string]any{"type": "integer", "description": "Reply to this comment id"},
+					"as":        map[string]any{"type": "string", "description": "Alias of the user's blog to comment as (defaults to the post's blog if owned, otherwise the first blog)"},
 				},
 			},
 		},
@@ -514,7 +515,7 @@ func (a *App) mcpCreatePost(u *model.User, r *http.Request, raw json.RawMessage)
 	p.ID = id
 	p.BlogAlias = blog.Alias
 	p.BlogTitle = blog.Title
-	p.AuthorName = u.Name()
+	p.AuthorName = blog.Title
 	_ = a.store.SetPostTags(id, in.Tags)
 	a.invalidateBlogPages(r, blog.Alias)
 	if status == "published" {
@@ -635,6 +636,7 @@ func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessa
 		Slug     string `json:"slug"`
 		Content  string `json:"content"`
 		ParentID int64  `json:"parent_id"`
+		As       string `json:"as"`
 	}
 	if err := mcpArgs(raw, &in); err != nil {
 		return "", fmt.Errorf("invalid arguments: %v", err)
@@ -648,8 +650,22 @@ func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessa
 	if err != nil || post == nil || post.Status != "published" {
 		return "", fmt.Errorf("published post %s/%s not found", alias, slug)
 	}
-	if !a.store.BoolSetting("comments_enabled", true) {
-		return "", fmt.Errorf("comments are disabled on this site")
+	blog, err := a.store.BlogByID(post.BlogID)
+	if err != nil {
+		return "", fmt.Errorf("could not load blog")
+	}
+	if !blog.CommentsEnabled {
+		return "", fmt.Errorf("comments are disabled on this blog")
+	}
+	identities, _ := a.store.BlogsByOwner(u.ID)
+	var ident *model.Blog
+	if as := strings.TrimSpace(in.As); as != "" {
+		ident = pickOwnedBlog(identities, 0, as)
+		if ident == nil {
+			return "", fmt.Errorf("identity %q does not belong to this account", as)
+		}
+	} else {
+		ident = defaultCommentBlog(u, identities, blog)
 	}
 	content := strings.TrimSpace(in.Content)
 	if content == "" {
@@ -664,7 +680,7 @@ func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessa
 	}
 	htmlBody := a.md.RenderComment(content)
 	status := "approved"
-	if a.store.BoolSetting("comments_moderation", true) {
+	if blog.CommentsModeration {
 		status = "pending"
 	}
 	if u.IsAdmin() || u.ID == post.AuthorID {
@@ -672,7 +688,7 @@ func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessa
 	}
 	c := &model.Comment{
 		PostID: post.ID, ParentID: parentID, UserID: u.ID,
-		AuthorName: trim(u.Name(), 80), AuthorEmail: trim(u.Email, 200),
+		AuthorName: trim(commentAuthorName(u, ident), 80), AuthorEmail: trim(u.Email, 200),
 		Content: htmlBody, Status: status, IP: "mcp", UserAgent: "mcp",
 	}
 	id, err := a.store.CreateComment(c)

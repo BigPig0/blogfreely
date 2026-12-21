@@ -9,16 +9,17 @@
 
 单二进制的博客、评论与搜索平台，用 Go 编写，数据存 SQLite。一个可执行文件即可运行完整站点：模板、样式、脚本与语言包全部编译内嵌，无外部服务依赖。
 
-多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug，永久链接为 `/{博客别名}/YYYY/MM/DD/{文章ID}`（按 UTC 发布日期，未发布文章按创建日期）。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索（带结果总数与分页）。
+多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额；“我的博客”支持创建、编辑和删除博客，每个博客可独立设置评论开关、游客评论与先审后发。作者身份与博客合一：文章作者名直接使用博客名，同一账号拥有多个博客时可在评论表单中选择使用哪个博客名发言。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug，永久链接为 `/{博客别名}/YYYY/MM/DD/{文章ID}`（按 UTC 发布日期，未发布文章按创建日期）。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索（带结果总数与分页）。
 
 ## 功能
 
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
 * 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音，用于 API/MCP 兼容与内部唯一标识）、永久链接 `/{博客别名}/YYYY/MM/DD/{文章ID}`、旧的 `/{博客别名}/{slug}` 与改名前的历史 slug 均 301 到当前永久链接、标签、置顶、定时发布（UTC）与修订历史（每篇保留 20 版，可一键恢复）
-* 评论：按博客独立开关，支持审核、回复与删除；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
+* 评论：每个博客独立设置评论开关、游客评论与先审后发，支持审核、回复与删除；登录用户可选择自己名下的博客作为评论身份（作者名即博客名）；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
 * 分享：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org BlogPosting JSON-LD（CSP 内容哈希放行）
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
+* 页面：博客页与文章页页脚展示当前博客的名称与摘要，首页与跨博客页面展示站点信息
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
 * API：`/api/v1` 文章与集合接口，`Authorization: Bearer <API Token>` 鉴权
 * 界面：简体中文 / English，主题 default / dark / mono / paper / painkiller
@@ -50,11 +51,11 @@
 
 * **静态资源**：模板通过 `asset` 函数给 `/static/*.css|js` 与 `/themes/*.css` 追加内容哈希（`?v=…`）。带当前哈希的 URL 返回 `Cache-Control: public, max-age=31536000, immutable`，内容变化时 URL 随之变化；不带哈希的裸路径仍只缓存 1 小时，因此旧页面不会拿到过期文件。静态资源不再下发 `bf_csrf` Cookie。
 * **匿名公开页**：首页、博客页、文章页、归档、标签、无查询词的搜索页以及站点/博客 RSS、`sitemap.xml` 在内存中各保留一份渲染结果（默认 2 分钟，最多 512 页，单页上限 1 MiB，总内存硬上限 32 MiB，按 LRU 淘汰）。命中时不再查库、不再执行模板；同一页并发未命中时只渲染一次（singleflight）。搜索带 `q` 时结果页直接 `no-store` 且不进入服务端缓存，避免任意查询词撑爆内存；`utm_*` 等跟踪参数会在缓存键和渲染请求中归一化，不产生重复缓存项。
-* **分范围失效**：文章与评论写入只失效该博客页面和首页/归档/标签/搜索/Feed/Sitemap 等跨博客聚合页，其他博客的缓存继续命中；站点级设置、未知写路径等仍保守地清空全部缓存。成功的写请求才会失效（HTTP 状态码 < 400），失败登录或被拒绝的请求不会清缓存；失效之前开始、之后才完成的旧渲染不会回填。响应带 `Set-Cookie` 时自动降级为 `no-store`，绝不进入共享缓存。
+* **分范围失效**：文章与评论写入只失效该博客页面和首页/归档/标签/搜索/Feed/Sitemap 等跨博客聚合页，其他博客的缓存继续命中；站点级设置、博客创建/编辑/删除、未知写路径等仍保守地清空全部缓存。成功的写请求才会失效（HTTP 状态码 < 400），失败登录或被拒绝的请求不会清缓存；失效之前开始、之后才完成的旧渲染不会回填。响应带 `Set-Cookie` 时自动降级为 `no-store`，绝不进入共享缓存。
 * **Feed 与 Sitemap**：RSS 与 `sitemap.xml` 同样返回基于内容的 `ETag` 和 `Cache-Control: public, max-age=300, s-maxage=300`，支持 `If-None-Match` 返回 `304`，并复用上述内存缓存与失效逻辑。
 * **永久链接与旧链接**：文章规范地址是 `/{博客别名}/YYYY/MM/DD/{文章ID}`（UTC 发布日期，草稿或未发布文章按创建日期）；日期写错、博客别名大小写不同或同 ID 的其他日期拼写都会 301 到唯一规范地址。旧版 `/{博客别名}/{slug}` 链接与文章改名前的 slug（保存在 `post_slugs` 中）也会 301 到当前永久链接，并保留可识别的查询参数；新文章复用旧 slug 时以新文章为准，删除文章自动清理历史。页面、Feed、Sitemap、ActivityPub、API、MCP、后台预览、搜索与评论锚点统一使用该规范地址。SQLite 为定时发布、评论用户、媒体上传者等查询补充了索引；进程启动时及每 6 小时执行 `PRAGMA optimize`。
 * **响应头**：可共享的页面返回 `Cache-Control: public, max-age=60, s-maxage=300`、`Vary: Cookie` 和基于内容计算的 `ETag`；浏览器一分钟内重复打开不再请求，之后带 `If-None-Match` 重新验证，命中内存缓存时直接回 `304`（约 1 ms），CDN 则按 `s-maxage` 缓存 5 分钟。注意 Cloudflare 压缩 HTML 时会丢掉 ETag，因此浏览器侧的 `max-age` 是主要收益。
-* **登录态**：带会话的页面、`/admin`、`/me`、表单页和错误页一律 `no-store`，不进入共享缓存。公开页只有在整页不含访客 token 时才可缓存；开启游客评论后评论表单带 CSRF token，这类文章页会自动退回 `no-store`。
+* **登录态**：带会话的页面、`/admin`、`/me`、表单页和错误页一律 `no-store`，不进入共享缓存。公开页只有在整页不含访客 token 时才可缓存；某个博客开启游客评论后，该博客的文章页评论表单带 CSRF token，这类文章页会自动退回 `no-store`，其他博客不受影响。
 * **CSP**：公开页的内联 JSON-LD 改用内容哈希（`'sha256-…'`）而不是每请求 nonce，这样同一 URL 对所有匿名访客字节一致；后台页面继续使用 nonce。
 
 在 1 vCPU / 1 GB 的机器上（8 并发、本机回环），首页与文章页从缓存前的约 300 rps / 22 ms 提升到约 1300 rps / 5 ms，已接近 nginx 直接发送同一份 HTML 的水平（约 1300–2200 rps / 3 ms）。
@@ -244,11 +245,11 @@ WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_
 站点在 `/mcp` 提供 Model Context Protocol 服务（Streamable HTTP，JSON-RPC 2.0，
 无状态），供 AI Agent 调用发布文章与评论。鉴权使用用户在「个人资料 → API 令牌」
 创建的令牌，请求头 `Authorization: Bearer <令牌>`；权限与账号一致（只能操作
-自己的博客/文章；评论按站点审核策略进入待审）。
+自己的博客/文章；评论按所属博客的评论开关与审核设置处理）。
 
 工具：`list_blogs`、`list_posts`、`get_post`、`create_post`（Markdown，默认发布，
 可传 `status: "draft"`）、`update_post`、`delete_post`、`create_comment`
-（`blog` + `slug` + `content`，可带 `parent_id` 回复）、`list_comments`。
+（`blog` + `slug` + `content`，可带 `parent_id` 回复；`as` 可指定用自己名下的哪个博客别名作为评论身份）、`list_comments`。
 
 Agent 配置示例（支持 HTTP MCP 的客户端）：
 

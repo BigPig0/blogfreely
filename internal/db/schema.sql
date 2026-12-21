@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS blogs (
     ap_enabled      INTEGER NOT NULL DEFAULT 1,
     ap_private_key  TEXT NOT NULL DEFAULT '',
     ap_public_key   TEXT NOT NULL DEFAULT '',
+    comments_enabled    INTEGER NOT NULL DEFAULT 1,
+    comments_guest      INTEGER NOT NULL DEFAULT 0,
+    comments_moderation INTEGER NOT NULL DEFAULT 1,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );

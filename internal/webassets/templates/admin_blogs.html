@@ -17,25 +17,16 @@
       </select>
     </label>
     {{end}}
+    <div class="stack">
+      <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" checked> {{t "admin.comments_enabled"}}<input type="hidden" name="comments_enabled" value="0"></label>
+      <label class="checkline"><input type="checkbox" name="comments_guest" value="1"> {{t "admin.comments_guest"}}<input type="hidden" name="comments_guest" value="0"></label>
+      <label class="checkline"><input type="checkbox" name="comments_moderation" value="1" checked> {{t "admin.comments_moderation"}}<input type="hidden" name="comments_moderation" value="0"></label>
+    </div>
     <div class="form-row align-end"><button class="btn" type="submit">{{t "common.create"}}</button></div>
   </form>
 </section>
 {{else}}
 <p class="muted">{{t "me.no_more_blogs"}}</p>
-{{end}}
-{{if and (not .IsAdminArea) .IsAdmin}}
-<section class="panel">
-  <h2>{{t "admin.comments"}}</h2>
-  <form method="post" action="{{$base}}/blogs/comments" class="stack">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <div class="stack">
-      <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" {{if eq (index .Settings "comments_enabled") "1"}}checked{{end}}> {{t "admin.comments_enabled"}}</label>
-      <label class="checkline"><input type="checkbox" name="comments_guest" value="1" {{if eq (index .Settings "comments_guest") "1"}}checked{{end}}> {{t "admin.comments_guest"}}</label>
-      <label class="checkline"><input type="checkbox" name="comments_moderation" value="1" {{if eq (index .Settings "comments_moderation") "1"}}checked{{end}}> {{t "admin.comments_moderation"}}</label>
-    </div>
-    <div class="form-row"><button class="btn btn-sm" type="submit">{{t "common.save"}}</button></div>
-  </form>
-</section>
 {{end}}
 <div class="blog-admin-list">
 {{range .Blogs}}
@@ -67,7 +58,16 @@
       </div>
       <label class="checkline"><input type="checkbox" name="ap_enabled" value="1" {{if .APEnabled}}checked{{end}}> {{t "blog.follow"}} (ActivityPub)</label>
       <label>{{t "admin.custom_css"}}<textarea name="custom_css" rows="4">{{.CustomCSS}}</textarea></label>
+      <div class="stack">
+        <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" {{if .CommentsEnabled}}checked{{end}}> {{t "admin.comments_enabled"}}<input type="hidden" name="comments_enabled" value="0"></label>
+        <label class="checkline"><input type="checkbox" name="comments_guest" value="1" {{if .CommentsGuest}}checked{{end}}> {{t "admin.comments_guest"}}<input type="hidden" name="comments_guest" value="0"></label>
+        <label class="checkline"><input type="checkbox" name="comments_moderation" value="1" {{if .CommentsModeration}}checked{{end}}> {{t "admin.comments_moderation"}}<input type="hidden" name="comments_moderation" value="0"></label>
+      </div>
       <div class="form-row"><button class="btn" type="submit">{{t "common.save"}}</button></div>
+    </form>
+    <form method="post" action="{{$base}}/blogs/{{.ID}}/delete" class="inline-form blog-delete-form" data-confirm="{{t "admin.delete_blog_confirm"}}">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
     </form>
   </section>
 {{end}}

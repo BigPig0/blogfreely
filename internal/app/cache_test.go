@@ -213,10 +213,8 @@ func TestStaticAssetsAreImmutableWhenVersioned(t *testing.T) {
 func TestGuestCommentsKeepPublicPagesUncached(t *testing.T) {
 	site := newTestSite(t)
 	site.bootstrap(t)
-	_, post := publishPost(t, site, "hello", "Hello")
-	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
-		t.Fatal(err)
-	}
+	blog, post := publishPost(t, site, "hello", "Hello")
+	setBlogComments(t, site, blog, true, true, true)
 
 	client := freshClient()
 	resp, body := getWith(t, client, site.server.URL+post.Path(), nil)

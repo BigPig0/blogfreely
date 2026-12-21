@@ -54,6 +54,7 @@ type Page struct {
 	Posts          []*model.Post
 	Post           *model.Post
 	Blogs          []*model.Blog
+	Identities     []*model.Blog
 	Comments       []*model.Comment
 	CommentTree    []*model.Comment
 	Comment        *model.Comment
@@ -542,9 +543,9 @@ func isAlnum(r rune) bool {
 // script element guarded by a per-request CSP nonce.
 func (a *App) postStructuredData(b *model.Blog, p *model.Post) template.JS {
 	pageURL := a.abs(p.Path())
-	author := p.AuthorName
+	author := b.Title
 	if author == "" {
-		author = b.Title
+		author = p.AuthorName
 	}
 	obj := map[string]any{
 		"@context":         "https://schema.org",

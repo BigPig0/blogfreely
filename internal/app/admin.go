@@ -325,7 +325,7 @@ func (a *App) adminPostCreate(w http.ResponseWriter, r *http.Request) {
 	p.ID = id
 	p.BlogAlias = blog.Alias
 	p.BlogTitle = blog.Title
-	p.AuthorName = u.Name()
+	p.AuthorName = blog.Title
 	_ = a.store.SetPostTags(id, splitTags(tags))
 	a.invalidateBlogPages(r, blog.Alias)
 	if p.Status == "published" {
@@ -451,7 +451,7 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	_ = a.store.SetPostTags(p.ID, splitTags(tags))
 	p.BlogAlias = blog.Alias
 	p.BlogTitle = blog.Title
-	p.AuthorName = u.Name()
+	p.AuthorName = blog.Title
 	if previous.BlogAlias != "" && !strings.EqualFold(previous.BlogAlias, blog.Alias) {
 		a.invalidateBlogPages(r, previous.BlogAlias)
 	}
@@ -624,7 +624,6 @@ func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
 	adminArea := isAdminArea(r)
 	blogs := a.blogsForArea(u, adminArea)
 	canCreate := u.IsAdmin() || (u.CanCreateBlogs && len(blogs) < u.MaxBlogs)
-	settings, _ := a.store.Settings()
 	var users []*model.User
 	if adminArea && u.IsAdmin() {
 		users, _ = a.store.ListUsers()
@@ -634,7 +633,6 @@ func (a *App) adminBlogs(w http.ResponseWriter, r *http.Request) {
 		User:          u,
 		Blogs:         blogs,
 		Users:         users,
-		Settings:      settings,
 		CanCreateBlog: canCreate,
 	})
 }
@@ -682,7 +680,11 @@ func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	b := &model.Blog{OwnerID: owner.ID, Alias: alias, Title: title,
 		Description: strings.TrimSpace(r.FormValue("description")), Theme: "default",
-		Language: a.defaultLang(), APEnabled: a.cfg.Federation.Enabled}
+		Language: a.defaultLang(), APEnabled: a.cfg.Federation.Enabled,
+		CommentsEnabled:    formSwitch(r, "comments_enabled", true),
+		CommentsGuest:      formSwitch(r, "comments_guest", false),
+		CommentsModeration: formSwitch(r, "comments_moderation", true),
+		CommentsSet:        true}
 	if b.APEnabled {
 		priv, pub, err := federation.GenerateKeyPair()
 		if err == nil {
@@ -693,6 +695,7 @@ func (a *App) adminBlogCreate(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/blogs?err=error.server")
 		return
 	}
+	a.invalidateAllPages(r)
 	areaRedirect(w, r, "/blogs?ok=admin.saved")
 }
 
@@ -730,6 +733,10 @@ func (a *App) adminBlogUpdate(w http.ResponseWriter, r *http.Request) {
 	b.CustomCSS = css
 	b.Language = r.FormValue("language")
 	b.APEnabled = r.FormValue("ap_enabled") == "1"
+	b.CommentsEnabled = formSwitch(r, "comments_enabled", b.CommentsEnabled)
+	b.CommentsGuest = formSwitch(r, "comments_guest", b.CommentsGuest)
+	b.CommentsModeration = formSwitch(r, "comments_moderation", b.CommentsModeration)
+	b.CommentsSet = true
 	if b.APEnabled && b.APPrivateKey == "" {
 		priv, pub, err := federation.GenerateKeyPair()
 		if err == nil {
@@ -741,7 +748,33 @@ func (a *App) adminBlogUpdate(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/blogs?err=error.server")
 		return
 	}
+	a.invalidateAllPages(r)
 	areaRedirect(w, r, "/blogs?ok=admin.saved")
+}
+
+func (a *App) adminBlogDelete(w http.ResponseWriter, r *http.Request) {
+	u := a.areaUser(w, r)
+	if u == nil {
+		return
+	}
+	adminArea := isAdminArea(r)
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	b, err := a.store.BlogByID(id)
+	if err != nil {
+		a.renderError(w, r, 404, "error.not_found")
+		return
+	}
+	if !a.canManageBlogArea(u, b, adminArea) {
+		a.renderError(w, r, 403, "error.forbidden")
+		return
+	}
+	if err := a.store.DeleteBlog(b.ID); err != nil {
+		a.log.Error("delete blog", "blog", b.ID, "err", err)
+		areaRedirect(w, r, "/blogs?err=error.server")
+		return
+	}
+	a.invalidateAllPages(r)
+	areaRedirect(w, r, "/blogs?ok=admin.deleted")
 }
 
 // ---------- media ----------
@@ -933,30 +966,22 @@ func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/settings?ok=admin.saved", http.StatusSeeOther)
 }
 
-// ---------- member blog comments ----------
-
-// meBlogCommentsSave stores the site-wide comment switches shown on the blogs
-// page. The switches affect every blog, so only administrators may change
-// them.
-func (a *App) meBlogCommentsSave(w http.ResponseWriter, r *http.Request) {
-	if a.requireAdmin(w, r) == nil {
-		return
-	}
-	kv := map[string]string{
-		"comments_enabled":    checkbox(r, "comments_enabled"),
-		"comments_guest":      checkbox(r, "comments_guest"),
-		"comments_moderation": checkbox(r, "comments_moderation"),
-	}
-	if err := a.store.SetSettings(kv); err != nil {
-		http.Redirect(w, r, "/me/blogs?err=error.server", http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, "/me/blogs?ok=admin.saved", http.StatusSeeOther)
-}
-
 func checkbox(r *http.Request, name string) string {
 	if r.FormValue(name) == "1" {
 		return "1"
 	}
 	return "0"
+}
+
+// formSwitch reads a checkbox that is accompanied by a hidden "0" fallback.
+// When the field is absent altogether (older forms and API callers) the
+// provided default is kept instead of silently turning the option off.
+func formSwitch(r *http.Request, name string, def bool) bool {
+	if err := r.ParseForm(); err != nil {
+		return def
+	}
+	if _, ok := r.Form[name]; !ok {
+		return def
+	}
+	return r.FormValue(name) == "1"
 }
