@@ -67,14 +67,16 @@
 要求：Go ≥ 1.27、GCC（`go-sqlite3` 需要 CGO）。
 
 ```bash
-make build      # 产出单二进制 ./blogfreely，版本号取自 git describe
+make build      # out-of-source 构建：产出 ../build/blogfreely/blogfreely（代码根 build/blogfreely）
+make install    # 安装到 $HOME/install/bin/blogfreely（可用 INSTALL_BIN= 覆盖前缀）
 make test
 make vet
 make cover      # 运行测试并输出总覆盖率
-make run        # 编译并以 blogfreely.json 为配置启动
+make run        # 构建并以 blogfreely.json 为配置启动
 ```
 
-Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译。`.github/workflows/ci.yml` 会在每次推送和 PR 上执行格式检查、`go vet`、`go test -race` 与构建；推送 `v*` 标签时额外发布 linux/amd64 二进制及 SHA-256。
+Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译；构建产物不落在源码目录。
+`.github/workflows/ci.yml` 会在每次推送和 PR 上执行格式检查、`go vet`、`go test -race` 与构建；推送 `v*` 标签时额外发布 linux/amd64 二进制及 SHA-256。
 
 ## 快速开始
 
