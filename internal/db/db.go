@@ -161,6 +161,7 @@ func migrate(database *sql.DB) error {
 		{"blogs", "comments_enabled", `INTEGER NOT NULL DEFAULT 1`},
 		{"blogs", "comments_guest", `INTEGER NOT NULL DEFAULT 0`},
 		{"blogs", "comments_moderation", `INTEGER NOT NULL DEFAULT 1`},
+		{"api_tokens", "token_value", `TEXT NOT NULL DEFAULT ''`},
 	} {
 		added, err := addColumnIfMissing(database, m.table, m.column, m.definition)
 		if err != nil {

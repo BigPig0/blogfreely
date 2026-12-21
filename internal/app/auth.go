@@ -465,6 +465,22 @@ func (a *App) adminProfile(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) renderProfile(w http.ResponseWriter, r *http.Request, u *model.User, apiToken string) {
 	tokens, _ := a.store.ListAPITokens(u.ID)
+	// The newly created token is shown in full once (inside its table row);
+	// later visits show a partial form plus a copy button that still carries
+	// the full value. Tokens from before values were stored cannot be shown.
+	for i := range tokens {
+		tok := tokens[i]["token"]
+		fresh := apiToken != "" && tok == apiToken
+		tokens[i]["fresh"] = ""
+		tokens[i]["mask"] = ""
+		if fresh {
+			tokens[i]["fresh"] = "1"
+		} else if len(tok) > 8 {
+			tokens[i]["mask"] = tok[:4] + "…" + tok[len(tok)-4:]
+		} else if tok != "" {
+			tokens[i]["mask"] = "…"
+		}
+	}
 	sessions, _ := a.store.ListSessions(u.ID)
 	current := ""
 	if sess := currentSession(r); sess != nil {
@@ -588,7 +604,7 @@ func (a *App) adminTokenCreate(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
-	if err := a.store.CreateAPIToken(u.ID, name, security.TokenHash(token)); err != nil {
+	if err := a.store.CreateAPIToken(u.ID, name, security.TokenHash(token), token); err != nil {
 		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}

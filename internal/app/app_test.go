@@ -333,7 +333,7 @@ func TestAPITokenCreatesPost(t *testing.T) {
 		t.Fatalf("blogs: %v (%d)", err, len(blogs))
 	}
 	raw := "test-token-value"
-	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw)); err != nil {
+	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw), raw); err != nil {
 		t.Fatal(err)
 	}
 
@@ -708,7 +708,7 @@ func TestPostAuthorNameUsesBlogTitle(t *testing.T) {
 	}
 
 	raw := "author-token"
-	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw)); err != nil {
+	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw), raw); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := site.postJSON(t, "/api/v1/posts", raw, map[string]any{
@@ -937,7 +937,7 @@ func TestDisabledUserAPITokenIsRejected(t *testing.T) {
 	site.bootstrap(t)
 	user := site.createMember(t, "apiuser", "apiuser-password")
 	raw := "disabled-token"
-	if err := site.store.CreateAPIToken(user.ID, "cli", security.TokenHash(raw)); err != nil {
+	if err := site.store.CreateAPIToken(user.ID, "cli", security.TokenHash(raw), raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := site.store.SetUserRoleStatus(user.ID, "author", "disabled"); err != nil {
@@ -1418,7 +1418,7 @@ func TestAPIPostRespectsDailyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := "limit-token"
-	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw)); err != nil {
+	if err := site.store.CreateAPIToken(user.ID, "test", security.TokenHash(raw), raw); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := site.postJSON(t, "/api/v1/posts", raw, map[string]any{
@@ -1469,5 +1469,72 @@ func TestDailyLimitSettings(t *testing.T) {
 	}
 	if got := site.store.Setting("daily_post_limit", ""); got != "5" {
 		t.Fatalf("invalid input changed post limit to %q", got)
+	}
+}
+
+func TestAPITokenShownInTableOnceAndCopyable(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	site.login(t)
+
+	csrf := site.csrfFrom(t, "/me/profile")
+	resp, body := site.postForm(t, "/me/profile/tokens", url.Values{
+		"csrf": {csrf},
+		"name": {"agent"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create token status = %d", resp.StatusCode)
+	}
+	// first render: the full token appears inside the tokens table row
+	m := regexp.MustCompile(`class="token-value">([^<]+)<`).FindStringSubmatch(body)
+	if len(m) != 2 {
+		t.Fatalf("created token not shown in the table: %s", body)
+	}
+	full := m[1]
+	if !strings.Contains(body, `data-copy="`+full+`"`) {
+		t.Fatalf("table row lacks the copy button carrying the full token")
+	}
+	if !strings.Contains(body, "agent") {
+		t.Fatalf("table row lacks the token name")
+	}
+
+	// later visits: only a partial form is visible, the copy button still
+	// carries the full value
+	_, later := site.get(t, "/me/profile")
+	if strings.Contains(later, `class="token-value">`+full) {
+		t.Fatalf("subsequent visit still shows the full token as text")
+	}
+	mask := full[:4] + "…" + full[len(full)-4:]
+	if !strings.Contains(later, mask) {
+		t.Fatalf("subsequent visit lacks the partial token %q", mask)
+	}
+	if !strings.Contains(later, `data-copy="`+full+`"`) {
+		t.Fatalf("copy button lost the full token after reload")
+	}
+
+	// the token still authenticates API calls
+	req, _ := http.NewRequest(http.MethodGet, site.server.URL+"/api/v1/me", nil)
+	req.Header.Set("Authorization", "Bearer "+full)
+	apiResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiResp.Body.Close()
+	if apiResp.StatusCode != http.StatusOK {
+		t.Fatalf("token auth status = %d", apiResp.StatusCode)
+	}
+
+	// legacy tokens (created before values were stored) cannot be copied
+	if _, err := site.store.DB().Exec(
+		`INSERT INTO api_tokens (token_hash,user_id,name,created_at) VALUES (?,?,?,?)`,
+		security.TokenHash("legacy-raw"), admin.ID, "legacy", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	_, withLegacy := site.get(t, "/me/profile")
+	if !strings.Contains(withLegacy, "legacy") {
+		t.Fatalf("legacy token row missing")
+	}
+	if n := strings.Count(withLegacy, "data-copy="); n != 1 {
+		t.Fatalf("legacy token should render no copy button, copy buttons = %d", n)
 	}
 }

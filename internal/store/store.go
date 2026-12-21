@@ -391,9 +391,9 @@ func (s *Store) CleanupTokens() error {
 
 // ---------- API tokens ----------
 
-func (s *Store) CreateAPIToken(userID int64, name, hash string) error {
-	_, err := s.DB().Exec(`INSERT INTO api_tokens(token_hash,user_id,name,created_at) VALUES(?,?,?,?)`,
-		hash, userID, name, nowRFC())
+func (s *Store) CreateAPIToken(userID int64, name, hash, value string) error {
+	_, err := s.DB().Exec(`INSERT INTO api_tokens(token_hash,user_id,name,created_at,token_value) VALUES(?,?,?,?,?)`,
+		hash, userID, name, nowRFC(), value)
 	return err
 }
 
@@ -409,18 +409,18 @@ func (s *Store) UserByAPIToken(hash string) (*model.User, error) {
 }
 
 func (s *Store) ListAPITokens(userID int64) ([]map[string]string, error) {
-	rows, err := s.DB().Query(`SELECT name, created_at, last_used_at FROM api_tokens WHERE user_id=? ORDER BY created_at DESC`, userID)
+	rows, err := s.DB().Query(`SELECT name, created_at, last_used_at, token_value FROM api_tokens WHERE user_id=? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []map[string]string
 	for rows.Next() {
-		var name, created, used string
-		if err := rows.Scan(&name, &created, &used); err != nil {
+		var name, created, used, value string
+		if err := rows.Scan(&name, &created, &used, &value); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]string{"name": name, "created": created, "used": used})
+		out = append(out, map[string]string{"name": name, "created": created, "used": used, "token": value})
 	}
 	return out, rows.Err()
 }

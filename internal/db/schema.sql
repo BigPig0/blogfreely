@@ -158,7 +158,8 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name         TEXT NOT NULL,
     created_at   TEXT NOT NULL,
-    last_used_at TEXT NOT NULL DEFAULT ''
+    last_used_at TEXT NOT NULL DEFAULT '',
+    token_value  TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS settings (

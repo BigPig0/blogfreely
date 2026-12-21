@@ -209,7 +209,7 @@ func TestSessionsAndTokens(t *testing.T) {
 		t.Fatal("token was not single-use")
 	}
 
-	if err := st.CreateAPIToken(u.ID, "cli", hashToken("api")); err != nil {
+	if err := st.CreateAPIToken(u.ID, "cli", hashToken("api"), "api-raw"); err != nil {
 		t.Fatal(err)
 	}
 	apiUser, err := st.UserByAPIToken(hashToken("api"))

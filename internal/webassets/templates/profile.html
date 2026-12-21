@@ -16,13 +16,6 @@
   </form>
 </div>
 {{end}}
-{{if .APIToken}}
-<div class="panel token-reveal">
-  <h3>{{t "auth.api_token_created"}}</h3>
-  <code class="token-value">{{.APIToken}}</code>
-  <p class="muted">{{t "auth.api_token_hint"}}</p>
-</div>
-{{end}}
 <div class="admin-grid-2">
   <section class="panel">
     <h2>{{t "admin.profile"}}</h2>
@@ -52,17 +45,22 @@
 </div>
 <section class="panel">
   <h2>{{t "auth.api_tokens"}}</h2>
+  <p class="muted small">{{t "auth.api_token_hint"}}</p>
   <form method="post" action="{{$base}}/profile/tokens" class="inline-form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="text" name="name" placeholder="{{t "auth.api_token_name"}}" required maxlength="60">
     <button class="btn" type="submit">{{t "common.create"}}</button>
   </form>
   <table class="table">
-    <thead><tr><th>{{t "auth.api_token_name"}}</th><th>{{t "common.date"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <thead><tr><th>{{t "auth.api_token_name"}}</th><th>{{t "auth.api_token_value"}}</th><th>{{t "common.date"}}</th><th>{{t "common.actions"}}</th></tr></thead>
     <tbody>
     {{range .APITokens}}
       <tr>
         <td>{{.name}}</td>
+        <td>
+          {{if eq .fresh "1"}}<code class="token-value">{{.token}}</code>{{else if .token}}<code>{{.mask}}</code>{{else}}<span class="muted">—</span>{{end}}
+          {{if .token}}<button class="linklike copy-btn" type="button" data-copy="{{.token}}" title="{{t "auth.copy_token"}}" aria-label="{{t "auth.copy_token"}}">📋</button>{{end}}
+        </td>
         <td>{{date .created}}</td>
         <td>
           <form method="post" action="{{$base}}/profile/tokens/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
@@ -73,7 +71,7 @@
         </td>
       </tr>
     {{end}}
-    {{if not .APITokens}}<tr><td colspan="3" class="muted">{{t "common.none"}}</td></tr>{{end}}
+    {{if not .APITokens}}<tr><td colspan="4" class="muted">{{t "common.none"}}</td></tr>{{end}}
     </tbody>
   </table>
 </section>
