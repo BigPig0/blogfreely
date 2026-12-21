@@ -39,9 +39,12 @@ func publishPost(t *testing.T, site *testSite, slug, title string) (*model.Blog,
 		ContentHTML: "<p>body</p>", ContentText: "body",
 		Status: "published", PublishedAt: "2026-02-03T04:05:06Z",
 	}
-	if _, err := site.store.CreatePost(post); err != nil {
+	id, err := site.store.CreatePost(post)
+	if err != nil {
 		t.Fatal(err)
 	}
+	post.ID = id
+	post.BlogAlias = blog.Alias
 	return blog, post
 }
 
@@ -210,13 +213,13 @@ func TestStaticAssetsAreImmutableWhenVersioned(t *testing.T) {
 func TestGuestCommentsKeepPublicPagesUncached(t *testing.T) {
 	site := newTestSite(t)
 	site.bootstrap(t)
-	blog, _ := publishPost(t, site, "hello", "Hello")
+	_, post := publishPost(t, site, "hello", "Hello")
 	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
 		t.Fatal(err)
 	}
 
 	client := freshClient()
-	resp, body := getWith(t, client, site.server.URL+"/"+blog.Alias+"/hello", nil)
+	resp, body := getWith(t, client, site.server.URL+post.Path(), nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -358,20 +361,26 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 		ContentHTML: "<p>a</p>", ContentText: "a", Status: "published",
 		PublishedAt: "2026-02-03T04:05:06Z",
 	}
-	if _, err := site.store.CreatePost(postA); err != nil {
+	postAID, err := site.store.CreatePost(postA)
+	if err != nil {
 		t.Fatal(err)
 	}
+	postA.ID = postAID
+	postA.BlogAlias = blogA.Alias
 	postB := &model.Post{
 		BlogID: blogB.ID, AuthorID: user.ID, Slug: "b-post", Title: "B",
 		ContentHTML: "<p>b</p>", ContentText: "b", Status: "published",
 		PublishedAt: "2026-02-03T04:05:06Z",
 	}
-	if _, err := site.store.CreatePost(postB); err != nil {
+	postBID, err := site.store.CreatePost(postB)
+	if err != nil {
 		t.Fatal(err)
 	}
+	postB.ID = postBID
+	postB.BlogAlias = blogB.Alias
 
 	site.login(t)
-	resp, body := site.get(t, "/"+blogA.Alias+"/"+postA.Slug)
+	resp, body := site.get(t, postA.Path())
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post page = %d", resp.StatusCode)
 	}
@@ -390,7 +399,7 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 	cachePath("/" + blogB.Alias + "/")
 	cachePath("/")
 
-	commentResp, _ := site.postForm(t, "/comment/"+blogA.Alias+"/"+postA.Slug, url.Values{
+	commentResp, _ := site.postForm(t, "/comment/"+blogA.Alias+"/"+strconv.FormatInt(postA.ID, 10), url.Values{
 		"csrf":    {csrf},
 		"content": {"a comment"},
 	})
@@ -449,9 +458,14 @@ func TestRenamedPostOldSlugRedirects(t *testing.T) {
 	client := freshClient()
 	base := site.server.URL + "/" + blog.Alias + "/"
 
-	resp, _ := getWith(t, client, base+"old-slug", nil)
+	canonical := post.Path()
+	resp, _ := getWith(t, client, site.server.URL+canonical, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("original slug status = %d", resp.StatusCode)
+		t.Fatalf("canonical page status = %d", resp.StatusCode)
+	}
+	original, _ := getWith(t, client, base+"old-slug?reply=2", nil)
+	if original.StatusCode != http.StatusMovedPermanently || original.Header.Get("Location") != canonical+"?reply=2" {
+		t.Fatalf("legacy slug redirect = %d %q", original.StatusCode, original.Header.Get("Location"))
 	}
 
 	site.login(t)
@@ -467,20 +481,20 @@ func TestRenamedPostOldSlugRedirects(t *testing.T) {
 	if renamed.StatusCode != http.StatusSeeOther {
 		t.Fatalf("rename status = %d", renamed.StatusCode)
 	}
-	moved, _ := getWith(t, client, base+"old-slug", nil)
+	moved, _ := getWith(t, client, base+"new-slug", nil)
 	if moved.StatusCode != http.StatusMovedPermanently {
-		t.Fatalf("old slug status = %d, want 301", moved.StatusCode)
+		t.Fatalf("renamed slug status = %d, want 301", moved.StatusCode)
 	}
-	if loc := moved.Header.Get("Location"); loc != "/"+blog.Alias+"/new-slug" {
-		t.Fatalf("old slug redirect = %q", loc)
+	if loc := moved.Header.Get("Location"); loc != canonical {
+		t.Fatalf("renamed slug redirect = %q", loc)
 	}
-	withQuery, _ := getWith(t, client, base+"old-slug?reply=2", nil)
-	if loc := withQuery.Header.Get("Location"); loc != "/"+blog.Alias+"/new-slug?reply=2" {
-		t.Fatalf("old slug query redirect = %q", loc)
+	withQuery, _ := getWith(t, client, base+"new-slug?reply=2", nil)
+	if loc := withQuery.Header.Get("Location"); loc != canonical+"?reply=2" {
+		t.Fatalf("renamed slug query redirect = %q", loc)
 	}
-	current, _ := getWith(t, client, base+"new-slug", nil)
+	current, _ := getWith(t, client, site.server.URL+canonical, nil)
 	if current.StatusCode != http.StatusOK {
-		t.Fatalf("new slug status = %d", current.StatusCode)
+		t.Fatalf("canonical post after rename status = %d", current.StatusCode)
 	}
 
 	// Creating a new post with the old slug makes the live article win.
@@ -489,12 +503,15 @@ func TestRenamedPostOldSlugRedirects(t *testing.T) {
 		ContentHTML: "<p>reused</p>", ContentText: "reused", Status: "published",
 		PublishedAt: "2026-03-04T05:06:07Z",
 	}
-	if _, err := site.store.CreatePost(reused); err != nil {
+	reusedID, err := site.store.CreatePost(reused)
+	if err != nil {
 		t.Fatal(err)
 	}
+	reused.ID = reusedID
+	reused.BlogAlias = blog.Alias
 	live, _ := getWith(t, client, base+"old-slug", nil)
-	if live.StatusCode != http.StatusOK {
-		t.Fatalf("reused slug status = %d, want 200", live.StatusCode)
+	if live.StatusCode != http.StatusMovedPermanently || live.Header.Get("Location") != reused.Path() {
+		t.Fatalf("reused slug redirect = %d %q, want %q", live.StatusCode, live.Header.Get("Location"), reused.Path())
 	}
 }
 

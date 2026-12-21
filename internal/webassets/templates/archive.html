@@ -15,7 +15,7 @@
     {{range .Posts}}
     <div class="archive-item">
       <time>{{date .PublishedAt}}</time>
-      <a href="/{{.BlogAlias}}/{{.Slug}}">{{.Title}}</a>
+      <a href="{{.Path}}">{{.Title}}</a>
       {{if not $.Blog}}<span class="badge">{{.BlogTitle}}</span>{{end}}
     </div>
     {{end}}

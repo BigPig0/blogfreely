@@ -49,7 +49,7 @@ func (a *App) writeFeed(w http.ResponseWriter, r *http.Request, title, desc, sel
 		b.WriteString("<lastBuildDate>" + last.Format(time.RFC1123Z) + "</lastBuildDate>\n")
 	}
 	for _, p := range posts {
-		url := a.abs("/" + p.BlogAlias + "/" + p.Slug)
+		url := a.abs(p.Path())
 		pub := parseTS(p.PublishedAt)
 		if pub.IsZero() {
 			pub = parseTS(p.CreatedAt)
@@ -127,7 +127,7 @@ func (a *App) sitemap(w http.ResponseWriter, r *http.Request) {
 		writeURL(a.abs("/"+blog.Alias+"/"), blog.UpdatedAt)
 	}
 	for _, p := range all {
-		writeURL(a.abs("/"+p.BlogAlias+"/"+p.Slug), p.UpdatedAt)
+		writeURL(a.abs(p.Path()), p.UpdatedAt)
 	}
 	b.WriteString("</urlset>\n")
 	body := []byte(b.String())

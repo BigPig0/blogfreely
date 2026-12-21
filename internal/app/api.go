@@ -29,7 +29,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func apiPostView(p *model.Post) map[string]any {
-	url := "/" + p.BlogAlias + "/" + p.Slug
+	url := p.Path()
 	return map[string]any{
 		"id": p.ID, "blog_id": p.BlogID, "blog": p.BlogAlias,
 		"slug": p.Slug, "title": p.Title, "summary": p.Summary,
@@ -408,7 +408,7 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 	a.onPostPublished(r, p, b, true)
 	writeJSON(w, 201, map[string]any{"code": 201, "data": map[string]any{
 		"id": id, "slug": slug, "title": p.Title, "body": p.ContentMD,
-		"url": "/" + b.Alias + "/" + slug, "created": p.PublishedAt,
+		"url": p.Path(), "created": p.PublishedAt,
 	}})
 }
 

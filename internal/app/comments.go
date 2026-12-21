@@ -14,13 +14,23 @@ import (
 
 func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 	alias := r.PathValue("blog")
-	slug := r.PathValue("slug")
-	post, err := a.store.PostBySlug(alias, slug)
-	if err != nil || post.Status != "published" {
+	ref := r.PathValue("id")
+	var post *model.Post
+	var err error
+	if id, parseErr := strconv.ParseInt(ref, 10, 64); parseErr == nil && id > 0 {
+		post, err = a.store.PostByID(id)
+		if err == nil && !strings.EqualFold(post.BlogAlias, alias) {
+			post, err = nil, fmt.Errorf("post does not belong to blog")
+		}
+	} else {
+		// Old pages may still submit a slug to this route.
+		post, err = a.store.PostBySlug(alias, ref)
+	}
+	if err != nil || post == nil || post.Status != "published" {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	back := "/" + alias + "/" + slug
+	back := post.Path()
 	if !a.store.BoolSetting("comments_enabled", true) {
 		http.Redirect(w, r, back+"?err=post.comment_closed", http.StatusSeeOther)
 		return
@@ -120,7 +130,7 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 	if status != "approved" {
 		okKey = "post.comment_pending"
 	}
-	http.Redirect(w, r, fmt.Sprintf("/%s/%s?ok=%s#comment-%d", alias, slug, okKey, id), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("%s?ok=%s#comment-%d", back, okKey, id), http.StatusSeeOther)
 }
 
 func (a *App) notifyComment(post *model.Post, c *model.Comment) {
@@ -134,7 +144,7 @@ func (a *App) notifyComment(post *model.Post, c *model.Comment) {
 	if c.AuthorEmail != "" && strings.EqualFold(author.Email, c.AuthorEmail) {
 		return
 	}
-	link := a.abs("/" + post.BlogAlias + "/" + post.Slug + "#comment-" + strconv.FormatInt(c.ID, 10))
+	link := a.abs(post.Path() + "#comment-" + strconv.FormatInt(c.ID, 10))
 	subject := "New comment on " + post.Title
 	body := fmt.Sprintf("<p><strong>%s</strong> commented on <a href=\"%s\">%s</a>:</p><blockquote>%s</blockquote>",
 		templateEscape(c.AuthorName), templateEscape(link), templateEscape(post.Title), c.Content)

@@ -3,6 +3,11 @@
 // without driver-specific parsing.
 package model
 
+import (
+	"fmt"
+	"time"
+)
+
 // User is an account. Every user may own one or more blogs.
 type User struct {
 	ID             int64
@@ -86,6 +91,31 @@ type Post struct {
 
 func (p *Post) IsPublished() bool { return p != nil && p.Status == "published" }
 
+// Path returns the canonical public path for a post:
+// /{blog}/{YYYY}/{MM}/{DD}/{id}. The date comes from the publication time and
+// falls back to the creation time for drafts and legacy rows.
+func (p *Post) Path() string {
+	if p == nil {
+		return ""
+	}
+	return PostPath(p.BlogAlias, p.ID, p.PublishedAt, p.CreatedAt)
+}
+
+// PostPath builds a post permalink. Timestamp parsing is deliberately lenient:
+// an imported post without a usable date still gets a stable, routable path.
+func PostPath(alias string, id int64, publishedAt, createdAt string) string {
+	ts := publishedAt
+	if ts == "" {
+		ts = createdAt
+	}
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		t = time.Unix(0, 0)
+	}
+	y, m, d := t.UTC().Date()
+	return fmt.Sprintf("/%s/%04d/%02d/%02d/%d", alias, y, int(m), d, id)
+}
+
 // PostRevision stores the previous content of a post so an accidental edit can
 // be inspected and restored.
 type PostRevision struct {
@@ -118,11 +148,21 @@ type Comment struct {
 	UpdatedAt   string
 
 	// Joined fields
-	PostTitle string
-	PostSlug  string
-	BlogAlias string
-	Children  []*Comment
-	Depth     int
+	PostTitle       string
+	PostSlug        string
+	PostPublishedAt string
+	PostCreatedAt   string
+	BlogAlias       string
+	Children        []*Comment
+	Depth           int
+}
+
+// PostPath returns the canonical path of the post this comment belongs to.
+func (c *Comment) PostPath() string {
+	if c == nil {
+		return ""
+	}
+	return PostPath(c.BlogAlias, c.PostID, c.PostPublishedAt, c.PostCreatedAt)
 }
 
 // Session is a server-side login session. Only the hash of the cookie token

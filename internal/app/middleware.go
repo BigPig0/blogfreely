@@ -273,6 +273,13 @@ func (a *App) issuesCSRFCookie(r *http.Request) bool {
 // only anonymous page with a comment form.
 func guestCommentFormPath(p string) bool {
 	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) == 5 {
+		if reservedAliases[strings.ToLower(parts[0])] {
+			return false
+		}
+		_, ok := parsePostPathParts(parts[1:])
+		return ok
+	}
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return false
 	}

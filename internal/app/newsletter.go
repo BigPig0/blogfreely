@@ -409,7 +409,7 @@ func (a *App) autoNewsletter(post *model.Post) {
 	}
 	go func() {
 		defer a.sendMu.Unlock()
-		link := a.abs("/" + post.BlogAlias + "/" + post.Slug)
+		link := a.abs(post.Path())
 		body := post.ContentHTML + fmt.Sprintf(`<p><a href=%q>%s</a></p>`, link, a.i18n.T(a.defaultLang(), "common.read_more"))
 		id, err := a.store.CreateNewsletter(post.Title, "", body)
 		if err != nil {

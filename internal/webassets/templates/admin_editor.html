@@ -54,7 +54,7 @@
     <section class="panel">
       <h3>{{t "blog.about"}}</h3>
       <p class="muted small">/{{.Blog.Alias}}/</p>
-      {{if .Post}}<a class="small" href="/{{.Blog.Alias}}/{{.Post.Slug}}" target="_blank" rel="noopener">{{t "admin.view_site"}} ↗</a>{{end}}
+      {{if .Post}}<a class="small" href="{{.Post.Path}}" target="_blank" rel="noopener">{{t "admin.view_site"}} ↗</a>{{end}}
     </section>
     {{end}}
     <section class="panel">

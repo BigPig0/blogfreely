@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -167,7 +168,9 @@ func TestMCPProtocolAndTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &created); err != nil || created.ID == 0 {
 		t.Fatalf("create_post result %q: %v", text, err)
 	}
-	if created.URL != "/"+alias+"/"+created.Slug {
+	parts := strings.Split(strings.Trim(created.URL, "/"), "/")
+	if len(parts) != 5 || parts[0] != alias || len(parts[1]) != 4 || len(parts[2]) != 2 ||
+		len(parts[3]) != 2 || parts[4] != strconv.FormatInt(created.ID, 10) {
 		t.Fatalf("unexpected post url %q", created.URL)
 	}
 	// the post is publicly visible
@@ -246,14 +249,18 @@ func TestMCPMemberPermissions(t *testing.T) {
 		t.Fatalf("admin create_post failed: %s", text)
 	}
 	var created struct {
-		ID  int64  `json:"id"`
-		URL string `json:"url"`
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
+		URL  string `json:"url"`
 	}
 	if err := json.Unmarshal([]byte(text), &created); err != nil {
 		t.Fatalf("decode %q: %v", text, err)
 	}
 	parts := strings.Split(strings.Trim(created.URL, "/"), "/")
-	alias, slug := parts[0], parts[1]
+	if len(parts) != 5 {
+		t.Fatalf("unexpected post url %q", created.URL)
+	}
+	alias, slug := parts[0], created.Slug
 
 	// member cannot publish to the admin's blog or read/edit the admin's post
 	if text, isErr := mcpTool(t, site, memberToken, "create_post", map[string]any{

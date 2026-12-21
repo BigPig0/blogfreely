@@ -91,10 +91,10 @@ func TestPostSlugValidation(t *testing.T) {
 func TestStaleSessionCookieIsNeverCached(t *testing.T) {
 	site := newTestSite(t)
 	site.bootstrap(t)
-	blog, post := publishPost(t, site, "hello", "Hello")
+	_, post := publishPost(t, site, "hello", "Hello")
 
 	anon := freshClient()
-	path := site.server.URL + "/" + blog.Alias + "/" + post.Slug
+	path := site.server.URL + post.Path()
 	first, _ := getWith(t, anon, path, nil)
 	if got := first.Header.Get("X-Page-Cache"); got != "MISS" {
 		t.Fatalf("first request = %q", got)
@@ -169,7 +169,7 @@ func TestTagLinksUseSlugsAndUnknownTagIs404(t *testing.T) {
 	if slug != "go-语言" {
 		t.Fatalf("tag slug = %q", slug)
 	}
-	resp, body := site.get(t, "/"+blog.Alias+"/"+post.Slug)
+	resp, body := site.get(t, post.Path())
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post page status = %d", resp.StatusCode)
 	}

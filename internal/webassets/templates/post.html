@@ -25,13 +25,13 @@
         {{if .IsFollowing}}
         <form method="post" action="/unfollow/{{.Blog.ID}}" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <input type="hidden" name="next" value="/{{.Blog.Alias}}/{{.Post.Slug}}">
+          <input type="hidden" name="next" value="{{.Post.Path}}">
           <button class="btn btn-sm btn-ghost" type="submit">{{t "home.following_btn"}}</button>
         </form>
         {{else}}
         <form method="post" action="/follow/{{.Blog.ID}}" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <input type="hidden" name="next" value="/{{.Blog.Alias}}/{{.Post.Slug}}">
+          <input type="hidden" name="next" value="{{.Post.Path}}">
           <button class="btn btn-sm" type="submit">+ {{t "home.follow"}}</button>
         </form>
         {{end}}
@@ -50,7 +50,7 @@
 
     {{if .CommentsOn}}
       {{if or .User .GuestComments}}
-      <form id="comment-form" class="comment-form" method="post" action="/comment/{{.Blog.Alias}}/{{.Post.Slug}}">
+      <form id="comment-form" class="comment-form" method="post" action="/comment/{{.Blog.Alias}}/{{.Post.ID}}">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="parent_id" value="{{.ParentID}}">
         <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
@@ -71,7 +71,7 @@
       {{else}}
         <div class="panel comment-login">
           <p>{{t "post.comment_login_hint"}}</p>
-          <a class="btn" href="/login?next={{urlquery (printf "/%s/%s" .Blog.Alias .Post.Slug)}}">{{t "post.login_to_comment"}}</a>
+          <a class="btn" href="/login?next={{urlquery .Post.Path}}">{{t "post.login_to_comment"}}</a>
         </div>
       {{end}}
     {{else}}

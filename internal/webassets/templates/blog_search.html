@@ -15,7 +15,7 @@
     <div class="search-results">
       {{range .Results}}
       <article class="search-result">
-        <h2><a href="/{{.Post.BlogAlias}}/{{.Post.Slug}}">{{.Post.Title}}</a></h2>
+        <h2><a href="{{.Post.Path}}">{{.Post.Title}}</a></h2>
         <div class="post-card-meta"><time>{{date .Post.PublishedAt}}</time></div>
         <p class="search-snippet">{{safeHTML .Snippet}}</p>
       </article>

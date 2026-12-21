@@ -85,11 +85,11 @@
               <a class="badge" href="/{{$p.BlogAlias}}/">{{$p.BlogTitle}}</a>
               <time datetime="{{rfc3339 $p.PublishedAt}}">{{date $p.PublishedAt}}</time>
             </div>
-            <h3><a href="/{{$p.BlogAlias}}/{{$p.Slug}}">{{$p.Title}}</a></h3>
+            <h3><a href="{{$p.Path}}">{{$p.Title}}</a></h3>
             <p>{{if $p.Summary}}{{$p.Summary}}{{else}}{{excerpt $p.ContentText 110}}{{end}}</p>
             <div class="spotlight-foot">
               <span class="heat">🔥 {{$p.Comments}} {{t "common.comments"}}</span>
-              <a href="/{{$p.BlogAlias}}/{{$p.Slug}}">{{t "common.read_more"}} →</a>
+              <a href="{{$p.Path}}">{{t "common.read_more"}} →</a>
             </div>
           </article>
           {{end}}
@@ -124,7 +124,7 @@
             {{end}}
             <div class="mini-post-grid">
               {{range $p := .FollowedPosts}}
-              <a class="mini-post" href="/{{$p.BlogAlias}}/{{$p.Slug}}">
+              <a class="mini-post" href="{{$p.Path}}">
                 <span class="badge">{{$p.BlogTitle}}</span>
                 <h3>{{$p.Title}}</h3>
                 <p>{{if $p.Summary}}{{$p.Summary}}{{else}}{{excerpt $p.ContentText 90}}{{end}}</p>
@@ -160,7 +160,7 @@
         </div>
         <div class="mini-post-grid">
           {{range $p := .RandomPosts}}
-          <a class="mini-post" href="/{{$p.BlogAlias}}/{{$p.Slug}}">
+          <a class="mini-post" href="{{$p.Path}}">
             <span class="badge">{{$p.BlogTitle}}</span>
             <h3>{{$p.Title}}</h3>
             <p>{{if $p.Summary}}{{$p.Summary}}{{else}}{{excerpt $p.ContentText 90}}{{end}}</p>

@@ -413,7 +413,7 @@ func (a *App) mcpListPosts(u *model.User, raw json.RawMessage) (string, error) {
 		out = append(out, map[string]any{
 			"id": p.ID, "blog": p.BlogAlias, "slug": p.Slug, "title": p.Title,
 			"status": p.Status, "pinned": p.Pinned, "tags": p.Tags,
-			"url":        "/" + p.BlogAlias + "/" + p.Slug,
+			"url":        p.Path(),
 			"updated_at": p.UpdatedAt,
 		})
 	}
@@ -449,7 +449,7 @@ func (a *App) mcpGetPost(u *model.User, raw json.RawMessage) (string, error) {
 	return mcpJSON(map[string]any{
 		"id": p.ID, "blog": p.BlogAlias, "slug": p.Slug, "title": p.Title,
 		"summary": p.Summary, "content": p.ContentMD, "status": p.Status,
-		"tags": p.Tags, "pinned": p.Pinned, "url": "/" + p.BlogAlias + "/" + p.Slug,
+		"tags": p.Tags, "pinned": p.Pinned, "url": p.Path(),
 		"published_at": p.PublishedAt, "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 	}), nil
 }
@@ -522,7 +522,7 @@ func (a *App) mcpCreatePost(u *model.User, r *http.Request, raw json.RawMessage)
 	}
 	return mcpJSON(map[string]any{
 		"id": id, "blog": blog.Alias, "slug": slug, "title": title,
-		"status": status, "url": "/" + blog.Alias + "/" + slug,
+		"status": status, "url": p.Path(),
 	}), nil
 }
 
@@ -598,7 +598,7 @@ func (a *App) mcpUpdatePost(u *model.User, r *http.Request, raw json.RawMessage)
 	return mcpJSON(map[string]any{
 		"id": p.ID, "blog": p.BlogAlias, "slug": p.Slug, "title": p.Title,
 		"status": p.Status, "pinned": p.Pinned,
-		"url": "/" + p.BlogAlias + "/" + p.Slug,
+		"url": p.Path(),
 	}), nil
 }
 
@@ -686,7 +686,7 @@ func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessa
 	a.invalidateBlogPages(r, post.BlogAlias)
 	return mcpJSON(map[string]any{
 		"id": id, "status": status,
-		"url": fmt.Sprintf("/%s/%s#comment-%d", alias, slug, id),
+		"url": fmt.Sprintf("%s#comment-%d", post.Path(), id),
 	}), nil
 }
 

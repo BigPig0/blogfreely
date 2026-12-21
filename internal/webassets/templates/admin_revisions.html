@@ -7,7 +7,7 @@
 {{template "flash" .}}
 <section class="panel">
   <p class="muted small">{{t "admin.revisions_hint"}}</p>
-  <p><strong>{{.Post.Title}}</strong> <span class="muted small">/{{.Post.BlogAlias}}/{{.Post.Slug}}</span></p>
+  <p><strong>{{.Post.Title}}</strong> <span class="muted small">{{.Post.Path}}</span></p>
 </section>
 {{range .Revisions}}
 <section class="panel">

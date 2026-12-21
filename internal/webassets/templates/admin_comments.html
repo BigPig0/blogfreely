@@ -20,7 +20,7 @@
         {{if .AuthorEmail}}<span class="muted small">{{.AuthorEmail}}</span>{{end}}
         <span class="pill pill-{{.Status}}">{{t (statusKey .Status)}}</span>
       </div>
-      <a class="small" href="/{{.BlogAlias}}/{{.PostSlug}}#comment-{{.ID}}">{{.PostTitle}} ↗</a>
+      <a class="small" href="{{.PostPath}}#comment-{{.ID}}">{{.PostTitle}} ↗</a>
     </div>
     <div class="comment-body">{{safeHTML .Content}}</div>
     <div class="comment-admin-foot">

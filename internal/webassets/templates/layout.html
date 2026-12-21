@@ -146,13 +146,13 @@
       <span>{{readingTime .ContentText}} {{t "post.reading_time"}}</span>
       {{if .Pinned}}<span class="badge badge-pin">{{t "common.pinned"}}</span>{{end}}
     </div>
-    <h2 class="post-card-title"><a href="/{{.BlogAlias}}/{{.Slug}}">{{.Title}}</a></h2>
+    <h2 class="post-card-title"><a href="{{.Path}}">{{.Title}}</a></h2>
     <p class="post-card-summary">{{if .Summary}}{{.Summary}}{{else}}{{excerpt .ContentText 150}}{{end}}</p>
     <div class="post-card-foot">
       <div class="tag-list">
         {{range .Tags}}<a href="/{{$.BlogAlias}}/tag/{{tagSlug .}}" class="tag">{{.}}</a>{{end}}
       </div>
-      <a class="read-more" href="/{{.BlogAlias}}/{{.Slug}}">{{t "common.read_more"}} →</a>
+      <a class="read-more" href="{{.Path}}">{{t "common.read_more"}} →</a>
     </div>
   </div>
 </article>

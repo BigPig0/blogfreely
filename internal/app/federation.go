@@ -256,7 +256,7 @@ func (a *App) postObject(b *model.Blog, p *model.Post) map[string]any {
 		"content":      p.ContentHTML,
 		"mediaType":    "text/html",
 		"published":    p.PublishedAt,
-		"url":          a.abs("/" + b.Alias + "/" + p.Slug),
+		"url":          a.abs(p.Path()),
 		"to":           []string{asPublic},
 		"cc":           []string{a.actorURL(b) + "/followers"},
 		"tag":          tags,

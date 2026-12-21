@@ -4,12 +4,13 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"blogfreely/internal/i18n"
+	"blogfreely/internal/model"
 	"blogfreely/internal/store"
 )
 
@@ -88,12 +89,101 @@ func (a *App) blogDispatch(w http.ResponseWriter, r *http.Request) {
 		}
 		r.SetPathValue("tag", tag)
 		a.blogTag(w, r)
-	case rest == "" || strings.Contains(rest, "/"):
-		a.renderError(w, r, 404, "error.not_found")
+	case strings.Contains(rest, "/"):
+		if !a.postPermalink(w, r, rest) {
+			a.renderError(w, r, 404, "error.not_found")
+		}
 	default:
-		r.SetPathValue("slug", rest)
-		a.postPage(w, r)
+		// Legacy /{blog}/{slug} links and old slug history redirect to the
+		// canonical date + id permalink.
+		a.legacyPostRedirect(w, r, rest)
 	}
+}
+
+// postPermalink serves /{blog}/{YYYY}/{MM}/{DD}/{id}. Any other spelling of an
+// existing post's path is redirected to its single canonical form, so changing
+// a publication date or alias cannot leave duplicate URLs behind.
+func (a *App) postPermalink(w http.ResponseWriter, r *http.Request, rest string) bool {
+	parts := strings.Split(rest, "/")
+	id, ok := parsePostPathParts(parts)
+	if !ok {
+		return false
+	}
+	post, err := a.store.PostByID(id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false
+		}
+		a.renderError(w, r, 500, "error.server")
+		return true
+	}
+	if !strings.EqualFold(post.BlogAlias, r.PathValue("blog")) {
+		return false
+	}
+	if r.URL.Path != post.Path() {
+		redirectPost(w, r, post)
+		return true
+	}
+	a.renderPost(w, r, post)
+	return true
+}
+
+// parsePostPathParts parses YYYY/MM/DD/id path segments of a canonical post
+// permalink. It only validates the shape; the post id is checked against the
+// store by the caller.
+func parsePostPathParts(parts []string) (int64, bool) {
+	if len(parts) != 4 {
+		return 0, false
+	}
+	year, errY := strconv.Atoi(parts[0])
+	month, errM := strconv.Atoi(parts[1])
+	day, errD := strconv.Atoi(parts[2])
+	id, errID := strconv.ParseInt(parts[3], 10, 64)
+	if errY != nil || errM != nil || errD != nil || errID != nil || id <= 0 ||
+		len(parts[0]) != 4 || year < 1000 || year > 9999 ||
+		month < 1 || month > 12 || day < 1 || day > 31 {
+		return 0, false
+	}
+	return id, true
+}
+
+// legacyPostRedirect resolves a post by its current or historical slug and
+// sends the visitor to the canonical permalink.
+func (a *App) legacyPostRedirect(w http.ResponseWriter, r *http.Request, slug string) {
+	alias := r.PathValue("blog")
+	post, err := a.store.PostBySlug(alias, slug)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.renderError(w, r, 500, "error.server")
+			return
+		}
+		post, err = a.store.PostByOldSlug(alias, slug)
+	}
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			a.renderError(w, r, 404, "error.not_found")
+		} else {
+			a.renderError(w, r, 500, "error.server")
+		}
+		return
+	}
+	if post.Status != "published" {
+		u := currentUser(r)
+		if u == nil || !(u.IsAdmin() || u.ID == post.AuthorID) {
+			a.renderError(w, r, 404, "error.not_found")
+			return
+		}
+	}
+	redirectPost(w, r, post)
+}
+
+func redirectPost(w http.ResponseWriter, r *http.Request, post *model.Post) {
+	target := post.Path()
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	http.Redirect(w, r, target, http.StatusMovedPermanently)
 }
 
 func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
@@ -208,30 +298,10 @@ func (a *App) searchResults(r *http.Request, q string, blogID int64) ([]store.Se
 	return results, paginate(r, total, searchPerPage, page), nil
 }
 
-func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
-	alias := r.PathValue("blog")
-	slug := r.PathValue("slug")
-	post, err := a.store.PostBySlug(alias, slug)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// A renamed post keeps its old URL alive with a permanent
-			// redirect. Only published posts are exposed this way.
-			if old, oldErr := a.store.PostByOldSlug(alias, slug); oldErr == nil && old.Status == "published" {
-				target := "/" + old.BlogAlias + "/" + url.PathEscape(old.Slug)
-				if r.URL.RawQuery != "" {
-					target += "?" + r.URL.RawQuery
-				}
-				w.Header().Set("Cache-Control", "public, max-age=3600")
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-				return
-			}
-			a.renderError(w, r, 404, "error.not_found")
-			return
-		}
-		a.renderError(w, r, 500, "error.server")
-		return
-	}
-	blog, err := a.store.BlogByAlias(alias)
+// renderPost renders a post after the caller has resolved and canonicalised
+// its permalink.
+func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Post) {
+	blog, err := a.store.BlogByID(post.BlogID)
 	if err != nil {
 		a.renderError(w, r, 500, "error.server")
 		return
@@ -261,7 +331,7 @@ func (a *App) postPage(w http.ResponseWriter, r *http.Request) {
 	a.render(w, r, 200, "post", &Page{
 		Title:         post.Title + " — " + blog.Title,
 		Description:   post.Summary,
-		Canonical:     a.abs("/" + blog.Alias + "/" + post.Slug),
+		Canonical:     a.abs(post.Path()),
 		Blog:          blog,
 		Post:          post,
 		Comments:      comments,

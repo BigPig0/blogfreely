@@ -1059,7 +1059,7 @@ func (s *Store) ListComments(status string, offset, limit int) ([]*model.Comment
 		args = append(args, status)
 	}
 	args = append(args, limit, offset)
-	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,b.alias
+	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.alias
 		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
 		WHERE `+where+` ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
@@ -1071,7 +1071,7 @@ func (s *Store) ListComments(status string, offset, limit int) ([]*model.Comment
 		var c model.Comment
 		err := rows.Scan(&c.ID, &c.PostID, &c.ParentID, &c.UserID, &c.AuthorName,
 			&c.AuthorEmail, &c.AuthorURL, &c.Content, &c.Status, &c.IP, &c.UserAgent,
-			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.BlogAlias)
+			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.PostPublishedAt, &c.PostCreatedAt, &c.BlogAlias)
 		if err != nil {
 			return nil, err
 		}
@@ -1102,7 +1102,7 @@ func (s *Store) ListCommentsByAuthor(authorID int64, status string, offset, limi
 		args = append(args, status)
 	}
 	args = append(args, limit, offset)
-	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,b.alias
+	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.alias
 		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
 		WHERE `+where+` ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
@@ -1114,7 +1114,7 @@ func (s *Store) ListCommentsByAuthor(authorID int64, status string, offset, limi
 		var c model.Comment
 		err := rows.Scan(&c.ID, &c.PostID, &c.ParentID, &c.UserID, &c.AuthorName,
 			&c.AuthorEmail, &c.AuthorURL, &c.Content, &c.Status, &c.IP, &c.UserAgent,
-			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.BlogAlias)
+			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.PostPublishedAt, &c.PostCreatedAt, &c.BlogAlias)
 		if err != nil {
 			return nil, err
 		}
@@ -1150,7 +1150,7 @@ func (s *Store) RecentComments(limit int) ([]*model.Comment, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
-	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,b.alias
+	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.alias
 		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
 		WHERE c.status='approved' ORDER BY c.created_at DESC LIMIT ?`, limit)
 	if err != nil {
@@ -1162,7 +1162,7 @@ func (s *Store) RecentComments(limit int) ([]*model.Comment, error) {
 		var c model.Comment
 		err := rows.Scan(&c.ID, &c.PostID, &c.ParentID, &c.UserID, &c.AuthorName,
 			&c.AuthorEmail, &c.AuthorURL, &c.Content, &c.Status, &c.IP, &c.UserAgent,
-			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.BlogAlias)
+			&c.APID, &c.CreatedAt, &c.UpdatedAt, &c.PostTitle, &c.PostSlug, &c.PostPublishedAt, &c.PostCreatedAt, &c.BlogAlias)
 		if err != nil {
 			return nil, err
 		}

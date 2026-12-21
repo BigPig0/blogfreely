@@ -541,7 +541,7 @@ func isAlnum(r rune) bool {
 // post. encoding/json escapes HTML characters, so it is safe to place in a
 // script element guarded by a per-request CSP nonce.
 func (a *App) postStructuredData(b *model.Blog, p *model.Post) template.JS {
-	pageURL := a.abs("/" + b.Alias + "/" + p.Slug)
+	pageURL := a.abs(p.Path())
 	author := p.AuthorName
 	if author == "" {
 		author = b.Title

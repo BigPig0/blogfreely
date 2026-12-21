@@ -331,10 +331,10 @@ func (a *App) routes(mux *http.ServeMux) {
 	// registered last because it is the least specific pattern.
 	mux.HandleFunc("GET /{blog}/{rest...}", a.blogDispatch)
 
-	// Comment submissions use a literal prefix so the three-segment
-	// wildcard does not conflict with admin routes such as
-	// POST /admin/posts/{id}.
-	mux.HandleFunc("POST /comment/{blog}/{slug}", a.commentPost)
+	// Comment submissions use a literal prefix so the wildcard routes do not
+	// conflict with admin routes such as POST /admin/posts/{id}. The last
+	// segment is the post id, with a slug fallback for old forms.
+	mux.HandleFunc("POST /comment/{blog}/{id}", a.commentPost)
 }
 
 // ---------- settings and secret ----------

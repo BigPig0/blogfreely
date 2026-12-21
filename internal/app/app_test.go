@@ -303,18 +303,28 @@ func TestAPITokenCreatesPost(t *testing.T) {
 		t.Fatalf("create status = %d: %s", resp.StatusCode, body)
 	}
 	var created struct {
+		ID   int64  `json:"id"`
 		Slug string `json:"slug"`
+		URL  string `json:"url"`
 	}
 	if err := json.Unmarshal([]byte(body), &created); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasPrefix(created.URL, "/"+blogs[0].Alias+"/") ||
+		!strings.HasSuffix(created.URL, "/"+strconv.FormatInt(created.ID, 10)) {
+		t.Fatalf("unexpected canonical post url %q", created.URL)
+	}
 
-	resp, body = site.get(t, "/"+blogs[0].Alias+"/"+created.Slug)
+	resp, body = site.get(t, created.URL)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("public post status = %d: %s", resp.StatusCode, body)
 	}
 	if !strings.Contains(body, "Hello API") {
 		t.Fatal("public post page does not contain the title")
+	}
+	legacy, _ := site.get(t, "/"+blogs[0].Alias+"/"+created.Slug)
+	if legacy.StatusCode != http.StatusMovedPermanently || legacy.Header.Get("Location") != created.URL {
+		t.Fatalf("legacy slug redirect = %d %q, want 301 %q", legacy.StatusCode, legacy.Header.Get("Location"), created.URL)
 	}
 }
 
@@ -331,13 +341,16 @@ func TestCommentFlow(t *testing.T) {
 		Title: "Comment target", ContentHTML: "<p>body</p>", ContentText: "body",
 		Status: "published", PublishedAt: "2026-01-01T00:00:00Z",
 	}
-	if _, err := site.store.CreatePost(post); err != nil {
+	id, err := site.store.CreatePost(post)
+	if err != nil {
 		t.Fatal(err)
 	}
+	post.ID = id
+	post.BlogAlias = blog.Alias
 	site.login(t)
-	path := "/" + blog.Alias + "/comment-target"
+	path := post.Path()
 	csrf := site.csrfFrom(t, path)
-	resp, body := site.postForm(t, "/comment/"+blog.Alias+"/comment-target", url.Values{
+	resp, body := site.postForm(t, "/comment/"+blog.Alias+"/"+strconv.FormatInt(id, 10), url.Values{
 		"csrf":    {csrf},
 		"content": {"a useful comment"},
 	})
@@ -463,15 +476,18 @@ func TestCSRFExemptionDoesNotCoverComments(t *testing.T) {
 		ContentHTML: "<p>body</p>", ContentText: "body", Status: "published",
 		PublishedAt: "2026-01-01T00:00:00Z",
 	}
-	if _, err := site.store.CreatePost(post); err != nil {
+	id, err := site.store.CreatePost(post)
+	if err != nil {
 		t.Fatal(err)
 	}
+	post.ID = id
+	post.BlogAlias = blog.Alias
 	// Fetch the page first so a CSRF cookie exists; the missing token, not the
 	// missing cookie, must be what rejects the request.
-	if resp, _ := site.get(t, "/"+blog.Alias+"/inbox"); resp.StatusCode != http.StatusOK {
+	if resp, _ := site.get(t, post.Path()); resp.StatusCode != http.StatusOK {
 		t.Fatalf("post page status = %d", resp.StatusCode)
 	}
-	resp, _ := site.postForm(t, "/comment/"+blog.Alias+"/inbox", url.Values{
+	resp, _ := site.postForm(t, "/comment/"+blog.Alias+"/"+strconv.FormatInt(id, 10), url.Values{
 		"content": {"forged"},
 	})
 	if resp.StatusCode != http.StatusForbidden {
@@ -624,10 +640,13 @@ func TestPostPageHasSocialMetadata(t *testing.T) {
 		Summary: "A short summary", ContentHTML: "<p>body</p>", ContentText: "body",
 		Status: "published", PublishedAt: "2026-02-03T04:05:06Z",
 	}
-	if _, err := site.store.CreatePost(post); err != nil {
+	id, err := site.store.CreatePost(post)
+	if err != nil {
 		t.Fatal(err)
 	}
-	resp, body := site.get(t, "/"+blog.Alias+"/hello")
+	post.ID = id
+	post.BlogAlias = blog.Alias
+	resp, body := site.get(t, post.Path())
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d: %s", resp.StatusCode, body)
 	}
@@ -771,10 +790,13 @@ func TestPostOGImageUsesFirstImage(t *testing.T) {
 		ContentHTML: `<p><img src="/media/images/a.png" alt="a"></p>`,
 		ContentText: "image", Status: "published", PublishedAt: "2026-01-01T00:00:00Z",
 	}
-	if _, err := site.store.CreatePost(post); err != nil {
+	id, err := site.store.CreatePost(post)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, body := site.get(t, "/"+blog.Alias+"/with-image")
+	post.ID = id
+	post.BlogAlias = blog.Alias
+	_, body := site.get(t, post.Path())
 	want := `<meta property="og:image" content="http://example.test/media/images/a.png">`
 	if !strings.Contains(body, want) {
 		t.Fatalf("og:image missing: %s", want)
@@ -801,13 +823,15 @@ func TestGuestLinkFarmIsHeldForReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	post.ID = id
+	post.BlogAlias = blog.Alias
 	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
 		t.Fatal(err)
 	}
-	path := "/" + blog.Alias + "/spammy"
+	path := post.Path()
 	csrf := site.csrfFrom(t, path)
 	content := "buy http://a.example http://b.example http://c.example http://d.example"
-	resp, body := site.postForm(t, "/comment/"+blog.Alias+"/spammy", url.Values{
+	resp, body := site.postForm(t, "/comment/"+blog.Alias+"/"+strconv.FormatInt(id, 10), url.Values{
 		"csrf":         {csrf},
 		"author_name":  {"Spammer"},
 		"author_email": {"spam@example.com"},
@@ -842,10 +866,12 @@ func TestDuplicateGuestCommentIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	post.ID = id
+	post.BlogAlias = blog.Alias
 	if err := site.store.SetSetting("comments_guest", "1"); err != nil {
 		t.Fatal(err)
 	}
-	csrf := site.csrfFrom(t, "/"+blog.Alias+"/dupe")
+	csrf := site.csrfFrom(t, post.Path())
 	values := url.Values{
 		"csrf":         {csrf},
 		"author_name":  {"Guest"},
@@ -853,7 +879,7 @@ func TestDuplicateGuestCommentIsIgnored(t *testing.T) {
 		"content":      {"same words"},
 	}
 	for i := 0; i < 2; i++ {
-		resp, body := site.postForm(t, "/comment/"+blog.Alias+"/dupe", values)
+		resp, body := site.postForm(t, "/comment/"+blog.Alias+"/"+strconv.FormatInt(id, 10), values)
 		if resp.StatusCode != http.StatusSeeOther {
 			t.Fatalf("comment %d status = %d: %s", i, resp.StatusCode, body)
 		}
