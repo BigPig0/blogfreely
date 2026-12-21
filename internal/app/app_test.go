@@ -1606,7 +1606,7 @@ func TestBlogThemeIsPerBlogIndependentOfViewer(t *testing.T) {
 	site.login(t)
 	_, settings := site.get(t, "/me/blogs")
 	for _, want := range []string{
-		"博客主题（基础样式）", "初始模板", "data-fill-theme-css",
+		"博客主题", "自定义 CSS", "初始模板", "data-fill-theme-css",
 		"data-theme-css-link", `href="/themes/dark.css"`, "载入所选主题 CSS 作为模板",
 	} {
 		if !strings.Contains(settings, want) {
