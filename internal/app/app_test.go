@@ -733,116 +733,68 @@ func TestPostAuthorNameUsesBlogTitle(t *testing.T) {
 	}
 }
 
-func TestCommentIdentityUsesSelectedOwnedBlog(t *testing.T) {
+func TestCommentsUseAccountNickname(t *testing.T) {
 	site := newTestSite(t)
 	admin := site.bootstrap(t)
-	second := site.createBlog(t, admin.ID, "second", "Second Blog", "")
 	blogs, err := site.store.BlogsByOwner(admin.ID)
 	if err != nil || len(blogs) == 0 {
 		t.Fatalf("admin blogs: %v", err)
 	}
-	var first *model.Blog
-	for _, b := range blogs {
-		if b.ID != second.ID {
-			first = b
-			break
-		}
+	blog := blogs[0]
+	post := site.createPost(t, blog, admin.ID, "nickname-post", "Nickname post")
+	if err := site.store.UpdateUserProfile(admin.ID, "老编", admin.Email, "zh-CN"); err != nil {
+		t.Fatal(err)
 	}
-	if first == nil {
-		t.Fatal("bootstrap blog not found")
-	}
-	post := site.createPost(t, first, admin.ID, "identity-post", "Identity post")
-	other := site.createMember(t, "other", "other-password")
-	otherBlog := site.createBlog(t, other.ID, "other", "Other Blog", "")
 
 	site.login(t)
 	resp, body := site.get(t, post.Path())
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post status = %d", resp.StatusCode)
 	}
-	if !strings.Contains(body, `<select name="blog_id">`) ||
-		!strings.Contains(body, ">Second Blog</option>") ||
-		!strings.Contains(body, ">"+first.Title+"</option>") {
-		t.Fatal("comment form does not list the user's blogs")
-	}
-	if strings.Contains(body, ">Other Blog</option>") {
-		t.Fatal("comment form lists another user's blog")
+	if strings.Contains(body, `name="blog_id"`) {
+		t.Fatal("comment form must not offer a blog identity anymore")
 	}
 	csrf := csrfInput.FindStringSubmatch(body)
 	if len(csrf) != 2 {
 		t.Fatal("no CSRF token on post page")
 	}
-	endpoint := "/comment/" + first.Alias + "/" + strconv.FormatInt(post.ID, 10)
+	endpoint := "/comment/" + blog.Alias + "/" + strconv.FormatInt(post.ID, 10)
 	resp, body = site.postForm(t, endpoint, url.Values{
 		"csrf":    {csrf[1]},
-		"blog_id": {strconv.FormatInt(second.ID, 10)},
-		"content": {"comment as second"},
+		"blog_id": {strconv.FormatInt(blog.ID, 10)}, // ignored: comments use the account nickname
+		"content": {"comment as nickname"},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("comment status = %d: %s", resp.StatusCode, body)
 	}
-	resp, _ = site.postForm(t, endpoint, url.Values{
-		"csrf":    {csrf[1]},
-		"content": {"default identity"},
-	})
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("default identity comment status = %d", resp.StatusCode)
-	}
-	resp, _ = site.postForm(t, endpoint, url.Values{
-		"csrf":    {csrf[1]},
-		"blog_id": {strconv.FormatInt(otherBlog.ID, 10)},
-		"content": {"forged identity"},
-	})
-	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "error.forbidden") {
-		t.Fatalf("forged identity redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
-	}
-	rows, err := site.store.DB().Query(`SELECT id,author_name,content FROM comments WHERE post_id=? ORDER BY id`, post.ID)
-	if err != nil {
+	var commentID int64
+	var author string
+	if err := site.store.DB().QueryRow(
+		`SELECT id, author_name FROM comments WHERE post_id=? ORDER BY id DESC LIMIT 1`,
+		post.ID).Scan(&commentID, &author); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	var firstCommentID int64
-	for rows.Next() {
-		var id int64
-		var name, content string
-		if err := rows.Scan(&id, &name, &content); err != nil {
-			t.Fatal(err)
-		}
-		if firstCommentID == 0 {
-			firstCommentID = id
-		}
-		names = append(names, name)
-	}
-	rows.Close()
-	if len(names) != 2 || names[0] != second.Title || names[1] != first.Title {
-		t.Fatalf("comment author names = %v, want [%s %s]", names, second.Title, first.Title)
+	if author != "老编" {
+		t.Fatalf("comment author = %q, want account nickname 老编", author)
 	}
 
-	// Admin reply uses the selected owned identity as well.
+	// Admin replies are also signed with the nickname.
 	replyCSRF := site.csrfFrom(t, "/me/comments")
-	replyEndpoint := "/me/comments/" + strconv.FormatInt(firstCommentID, 10) + "/reply"
-	resp, body = site.postForm(t, replyEndpoint, url.Values{
+	resp, body = site.postForm(t, "/me/comments/"+strconv.FormatInt(commentID, 10)+"/reply", url.Values{
 		"csrf":    {replyCSRF},
-		"blog_id": {strconv.FormatInt(second.ID, 10)},
-		"content": {"reply as second"},
+		"content": {"reply as nickname"},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("reply status = %d: %s", resp.StatusCode, body)
 	}
-	resp, _ = site.postForm(t, replyEndpoint, url.Values{
-		"csrf":    {replyCSRF},
-		"blog_id": {strconv.FormatInt(otherBlog.ID, 10)},
-		"content": {"forged reply"},
-	})
-	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "error.forbidden") {
-		t.Fatalf("forged reply redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
-	}
 	var replyAuthor string
-	if err := site.store.DB().QueryRow(`SELECT author_name FROM comments WHERE parent_id=?`, firstCommentID).Scan(&replyAuthor); err != nil {
+	if err := site.store.DB().QueryRow(
+		`SELECT author_name FROM comments WHERE parent_id=? ORDER BY id DESC LIMIT 1`,
+		commentID).Scan(&replyAuthor); err != nil {
 		t.Fatal(err)
 	}
-	if replyAuthor != second.Title {
-		t.Fatalf("reply author = %q, want %q", replyAuthor, second.Title)
+	if replyAuthor != "老编" {
+		t.Fatalf("reply author = %q, want account nickname 老编", replyAuthor)
 	}
 }
 
@@ -1618,5 +1570,147 @@ func TestBlogThemeIsPerBlogIndependentOfViewer(t *testing.T) {
 	resp, css := site.get(t, "/themes/dark.css")
 	if resp.StatusCode != 200 || !strings.Contains(css, "--bg") {
 		t.Fatalf("theme css endpoint: status=%d len=%d", resp.StatusCode, len(css))
+	}
+}
+
+func TestSiteIdentitySettingsAndLogo(t *testing.T) {
+	site := newTestSite(t)
+	// Code defaults are Blogfreely, independent of any deployment's old name.
+	if got := site.app.siteName(); got != "Blogfreely" {
+		t.Fatalf("default site name = %q, want Blogfreely", got)
+	}
+	if got := site.app.siteDescription(); got != config.Default().SiteDescription {
+		t.Fatalf("default site description = %q", got)
+	}
+	site.bootstrap(t)
+	site.login(t)
+
+	_, form := site.get(t, "/admin/settings")
+	for _, want := range []string{
+		"站点信息", "站点名称", "站点简介", "站点 Logo", `name="site_name"`,
+		`name="site_description"`, `name="logo_file"`, `enctype="multipart/form-data"`,
+	} {
+		if !strings.Contains(form, want) {
+			t.Errorf("settings form missing %q", want)
+		}
+	}
+
+	csrf := site.csrfFrom(t, "/admin/settings")
+	save := func(logo string) url.Values {
+		return url.Values{
+			"csrf":                     {csrf},
+			"site_name":                {"我的站"},
+			"site_description":         {"一句话简介"},
+			"site_logo":                {logo},
+			"registration_daily_limit": {"30"},
+			"daily_post_limit":         {"100"},
+		}
+	}
+	// invalid logo is rejected
+	resp, _ := site.postForm(t, "/admin/settings", save("javascript:alert(1)"))
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "err=admin.invalid_logo") {
+		t.Fatalf("invalid logo redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// empty name is rejected
+	bad := save("")
+	bad.Set("site_name", "  ")
+	resp, _ = site.postForm(t, "/admin/settings", bad)
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "err=admin.invalid_site_name") {
+		t.Fatalf("empty site name redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// save name, description and a logo URL
+	resp, _ = site.postForm(t, "/admin/settings", save("/media/2026/12/logo.png"))
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "ok=admin.saved") {
+		t.Fatalf("save settings redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if site.app.siteName() != "我的站" || site.app.siteDescription() != "一句话简介" || site.app.siteLogo() != "/media/2026/12/logo.png" {
+		t.Fatalf("settings not saved: name=%q desc=%q logo=%q", site.app.siteName(), site.app.siteDescription(), site.app.siteLogo())
+	}
+	_, home := site.get(t, "/")
+	if !strings.Contains(home, `<img class="brand-logo" src="/media/2026/12/logo.png"`) ||
+		!strings.Contains(home, "我的站") || !strings.Contains(home, "一句话简介") {
+		t.Fatalf("home header/footer does not show the site identity")
+	}
+
+	// upload a logo image via the multipart settings form
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("csrf", csrf)
+	_ = mw.WriteField("site_name", "我的站")
+	_ = mw.WriteField("site_description", "一句话简介")
+	_ = mw.WriteField("registration_daily_limit", "30")
+	_ = mw.WriteField("daily_post_limit", "100")
+	fw, err := mw.CreateFormFile("logo_file", "logo.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0})
+	_ = mw.Close()
+	req, err := http.NewRequest(http.MethodPost, site.server.URL+"/admin/settings", &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := site.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upResp.Body.Close()
+	if upResp.StatusCode != http.StatusSeeOther || !strings.Contains(upResp.Header.Get("Location"), "ok=admin.saved") {
+		t.Fatalf("logo upload redirect = %d %q", upResp.StatusCode, upResp.Header.Get("Location"))
+	}
+	logo := site.app.siteLogo()
+	if !strings.HasPrefix(logo, "/media/") {
+		t.Fatalf("uploaded logo setting = %q", logo)
+	}
+	if _, err := os.Stat(filepath.Join(site.app.cfg.MediaDir(), strings.TrimPrefix(logo, "/media/"))); err != nil {
+		t.Fatalf("uploaded logo file missing: %v", err)
+	}
+
+	// clearing the logo falls back to the site name's first letter
+	clear := save(logo)
+	clear.Set("clear_logo", "1")
+	resp, _ = site.postForm(t, "/admin/settings", clear)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("clear logo redirect = %d", resp.StatusCode)
+	}
+	if site.app.siteLogo() != "" {
+		t.Fatalf("logo not cleared: %q", site.app.siteLogo())
+	}
+	_, home = site.get(t, "/")
+	if strings.Contains(home, "brand-logo") || !strings.Contains(home, `<span class="brand-mark">我</span>`) {
+		t.Fatalf("header did not fall back to the site initial")
+	}
+}
+
+func TestBlogListingDoesNotRepeatAuthorBadge(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(admin.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatal(err)
+	}
+	blog := blogs[0]
+	post := site.createPost(t, blog, admin.ID, "badge-post", "Badge Post")
+
+	// Inside the blog's own listing the blog name is already the heading, so
+	// the per-post author badge is hidden (same-blog marker + CSS).
+	_, blogPage := site.get(t, "/"+blog.Alias+"/")
+	if !strings.Contains(blogPage, `class="post-list same-blog"`) {
+		t.Fatal("blog listing missing the same-blog marker")
+	}
+	if strings.Contains(blogPage, `<a class="badge" href="/`+blog.Alias+`/">`) {
+		t.Fatal("blog listing repeats the blog/author badge on every post")
+	}
+
+	// Cross-blog listings still show which blog (author) each post is from.
+	_, home := site.get(t, "/")
+	if !strings.Contains(home, `<a class="badge" href="/`+blog.Alias+`/">`) {
+		t.Fatal("home feed lost the author badge")
+	}
+	// The post page keeps its author byline badge.
+	_, postPage := site.get(t, post.Path())
+	if !strings.Contains(postPage, `<a class="badge" href="/`+blog.Alias+`/">`) {
+		t.Fatal("post page lost the author byline badge")
 	}
 }

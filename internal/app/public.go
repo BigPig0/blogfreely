@@ -323,10 +323,6 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 	if v := r.URL.Query().Get("reply"); v != "" {
 		_, _ = fmtSscan(v, &parentID)
 	}
-	var identities []*model.Blog
-	if u != nil {
-		identities, _ = a.store.BlogsByOwner(u.ID)
-	}
 	a.render(w, r, 200, "post", &Page{
 		Title:         post.Title + " — " + blog.Title,
 		Description:   post.Summary,
@@ -336,7 +332,6 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		Comments:      comments,
 		CommentsOn:    commentsOn,
 		GuestComments: blog.CommentsGuest,
-		Identities:    identities,
 		ParentID:      parentID,
 		IsOwner:       isOwner,
 		IsFollowing:   isFollowing,

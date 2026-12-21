@@ -48,14 +48,6 @@
         <summary>{{t "admin.reply"}}</summary>
         <form method="post" action="{{$base}}/comments/{{.ID}}/reply" class="stack">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          {{$c := .}}
-          {{if $.Identities}}
-          <label>{{t "post.comment_as"}}
-            <select name="blog_id">
-              {{range $.Identities}}<option value="{{.ID}}" {{if eq .Alias $c.BlogAlias}}selected{{end}}>{{.Title}}</option>{{end}}
-            </select>
-          </label>
-          {{end}}
           <textarea name="content" rows="3" required placeholder="{{t "post.comment_placeholder"}}"></textarea>
           <button class="btn btn-sm" type="submit">{{t "common.send"}}</button>
         </form>

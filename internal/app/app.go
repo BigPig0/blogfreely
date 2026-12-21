@@ -360,6 +360,7 @@ func (a *App) seedSettings() error {
 	defaults := map[string]string{
 		"site_name":                a.cfg.SiteName,
 		"site_description":         a.cfg.SiteDescription,
+		"site_logo":                "",
 		"default_language":         a.cfg.DefaultLanguage,
 		"default_theme":            "default",
 		"registration_open":        boolString(a.cfg.RegistrationOpen),
@@ -424,6 +425,12 @@ func (a *App) siteName() string {
 }
 func (a *App) siteDescription() string {
 	return a.store.Setting("site_description", a.cfg.SiteDescription)
+}
+func (a *App) siteLogo() string {
+	if v, ok := sanitizeSiteLogo(a.store.Setting("site_logo", "")); ok {
+		return v
+	}
+	return ""
 }
 func (a *App) defaultLang() string {
 	return i18n.Normalize(a.store.Setting("default_language", a.cfg.DefaultLanguage))

@@ -2,8 +2,37 @@
 {{template "adminbar" .}}
 <div class="admin-head"><h1>{{t "admin.site_settings"}}</h1></div>
 {{template "flash" .}}
-<form method="post" action="/admin/settings" autocomplete="off">
+<form method="post" action="/admin/settings" autocomplete="off" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
+<section class="panel">
+  <div class="stack">
+    <h2>{{t "admin.site_identity"}}</h2>
+    <div class="form-grid">
+      <label>{{t "admin.site_name"}}
+        <input type="text" name="site_name" value="{{index .Settings "site_name"}}" required maxlength="100">
+      </label>
+      <label>{{t "admin.site_description"}}
+        <input type="text" name="site_description" value="{{index .Settings "site_description"}}" maxlength="300">
+      </label>
+    </div>
+    <h3>{{t "admin.site_logo"}}</h3>
+    <div class="form-grid">
+      <label>{{t "admin.site_logo_url"}}
+        <input type="text" name="site_logo" value="{{index .Settings "site_logo"}}" placeholder="/media/… 或 https://…" data-no-autofill>
+      </label>
+      <label>{{t "admin.site_logo_upload"}}
+        <input type="file" name="logo_file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml">
+      </label>
+    </div>
+    {{if index .Settings "site_logo"}}
+    <div class="site-logo-preview">
+      <img src="{{index .Settings "site_logo"}}" alt="{{t "admin.site_logo"}}">
+      <label class="checkline"><input type="checkbox" name="clear_logo" value="1"> {{t "admin.site_logo_clear"}}</label>
+    </div>
+    {{end}}
+    <p class="muted small">{{t "admin.site_logo_hint"}}</p>
+  </div>
+</section>
 <section class="panel">
   <div class="stack">
     <label class="checkline"><input type="checkbox" name="registration_open" value="1" {{if eq (index .Settings "registration_open") "1"}}checked{{end}}> {{t "admin.registration_open"}}</label>

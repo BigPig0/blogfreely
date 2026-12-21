@@ -9,17 +9,17 @@
 
 单二进制的博客、评论与搜索平台，用 Go 编写，数据存 SQLite。一个可执行文件即可运行完整站点：模板、样式、脚本与语言包全部编译内嵌，无外部服务依赖。
 
-多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额；“我的博客”支持创建、编辑和删除博客，每个博客可独立设置评论开关、游客评论与先审后发。作者身份与博客合一：文章作者名直接使用博客名，同一账号拥有多个博客时可在评论表单中选择使用哪个博客名发言。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug，永久链接为 `/{博客别名}/YYYY/MM/DD/{文章ID}`（按 UTC 发布日期，未发布文章按创建日期）。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索（带结果总数与分页）。
+多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额；“我的博客”支持创建、编辑和删除博客，每个博客可独立设置评论开关、游客评论与先审后发。作者身份与博客合一：文章作者名直接使用博客名（与 X 的账号显示名逻辑一致，博客名就是作者名）；评论使用登录账号的昵称（显示名，未设置则用户名），游客评论填写昵称。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug，永久链接为 `/{博客别名}/YYYY/MM/DD/{文章ID}`（按 UTC 发布日期，未发布文章按创建日期）。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索（带结果总数与分页）。
 
 ## 功能
 
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
 * 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音，用于 API/MCP 兼容与内部唯一标识）、永久链接 `/{博客别名}/YYYY/MM/DD/{文章ID}`、旧的 `/{博客别名}/{slug}` 与改名前的历史 slug 均 301 到当前永久链接、标签、置顶、定时发布（UTC）与修订历史（每篇保留 20 版，可一键恢复）
-* 评论：每个博客独立设置评论开关、游客评论与先审后发，支持审核、回复与删除；登录用户可选择自己名下的博客作为评论身份（作者名即博客名）；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
+* 评论：每个博客独立设置评论开关、游客评论与先审后发，支持审核、回复与删除；登录用户评论使用账号昵称；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
 * 分享：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org BlogPosting JSON-LD（CSP 内容哈希放行）
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
-* 页面：博客页与文章页页脚展示当前博客的名称与摘要，首页与跨博客页面展示站点信息
+* 页面：站点名称、简介与 Logo 可在后台「设置」中配置（默认站点名 Blogfreely，Logo 留空显示站点名首字）；博客页与文章页页脚展示当前博客的名称与摘要，首页与跨博客页面展示站点信息；博客自己的文章列表不重复显示博客名/作者角标（跨博客列表与文章页保留）
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
 * API：`/api/v1` 文章与集合接口，`Authorization: Bearer <API Token>` 鉴权
 * 界面：简体中文 / English，主题 default / dark / mono / paper / painkiller
@@ -251,7 +251,7 @@ WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_
 
 工具：`list_blogs`、`list_posts`、`get_post`、`create_post`（Markdown，默认发布，
 可传 `status: "draft"`）、`update_post`、`delete_post`、`create_comment`
-（`blog` + `slug` + `content`，可带 `parent_id` 回复；`as` 可指定用自己名下的哪个博客别名作为评论身份）、`list_comments`。
+（`blog` + `slug` + `content`，可带 `parent_id` 回复；评论作者为账号昵称）、`list_comments`。
 
 Agent 配置示例（支持 HTTP MCP 的客户端）：
 

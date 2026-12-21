@@ -34,7 +34,7 @@
 <a class="skip" href="#main">{{t "common.content"}}</a>
 <header class="site-header">
   <div class="wrap header-inner">
-    <a class="brand" href="/"><span class="brand-mark">B</span><span>{{.SiteName}}</span></a>
+    <a class="brand" href="/">{{if .SiteLogo}}<img class="brand-logo" src="{{.SiteLogo}}" alt="">{{else}}<span class="brand-mark">{{initial .SiteName}}</span>{{end}}<span>{{.SiteName}}</span></a>
     <input type="checkbox" id="nav-toggle" class="nav-toggle">
     <label for="nav-toggle" class="nav-burger" aria-label="Menu"><span></span><span></span><span></span></label>
     <nav class="nav">
@@ -163,9 +163,29 @@
 </article>
 {{end}}
 
+{{define "postcard_plain"}}
+<article class="post-card">
+  <div class="post-card-body">
+    <div class="post-card-meta">
+      <time datetime="{{rfc3339 .PublishedAt}}">{{date .PublishedAt}}</time>
+      <span>{{readingTime .ContentText}} {{t "post.reading_time"}}</span>
+      {{if .Pinned}}<span class="badge badge-pin">{{t "common.pinned"}}</span>{{end}}
+    </div>
+    <h2 class="post-card-title"><a href="{{.Path}}">{{.Title}}</a></h2>
+    <p class="post-card-summary">{{if .Summary}}{{.Summary}}{{else}}{{excerpt .ContentText 150}}{{end}}</p>
+    <div class="post-card-foot">
+      <div class="tag-list">
+        {{range .Tags}}<a href="/{{$.BlogAlias}}/tag/{{tagSlug .}}" class="tag">{{.}}</a>{{end}}
+      </div>
+      <a class="read-more" href="{{.Path}}">{{t "common.read_more"}} →</a>
+    </div>
+  </div>
+</article>
+{{end}}
+
 {{define "postlist"}}
-<div class="post-list">
-{{range .Posts}}{{template "postcard" .}}{{end}}
+<div class="post-list{{if .Blog}} same-blog{{end}}">
+{{range .Posts}}{{if $.Blog}}{{template "postcard_plain" .}}{{else}}{{template "postcard" .}}{{end}}{{end}}
 </div>
 {{if not .Posts}}<p class="empty">{{t "home.empty"}}</p>{{end}}
 {{end}}

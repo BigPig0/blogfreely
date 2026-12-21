@@ -31,6 +31,7 @@ type Page struct {
 	Description     string
 	SiteName        string
 	SiteDescription string
+	SiteLogo        string
 	BaseURL         string
 	Path            string
 	Canonical       string
@@ -54,7 +55,6 @@ type Page struct {
 	Posts          []*model.Post
 	Post           *model.Post
 	Blogs          []*model.Blog
-	Identities     []*model.Blog
 	Comments       []*model.Comment
 	CommentTree    []*model.Comment
 	Comment        *model.Comment
@@ -248,6 +248,7 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 	}
 	p.SiteName = a.siteName()
 	p.SiteDescription = a.siteDescription()
+	p.SiteLogo = a.siteLogo()
 	p.BaseURL = a.cfg.BaseURL
 	if p.Path == "" {
 		p.Path = r.URL.Path

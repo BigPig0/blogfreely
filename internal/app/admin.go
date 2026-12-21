@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"blogfreely/internal/db"
 	"blogfreely/internal/federation"
@@ -828,9 +830,29 @@ func (a *App) adminUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	if header.Size > limit {
-		a.uploadError(w, r, "error.upload_size")
+	relPath, key := a.saveImageFile(u, file, header)
+	if key != "" {
+		a.uploadError(w, r, key)
 		return
+	}
+	wantJSON := r.URL.Query().Get("json") == "1" || strings.Contains(r.Header.Get("Accept"), "application/json")
+	if wantJSON {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"url": "/media/" + relPath, "path": relPath,
+		})
+		return
+	}
+	areaRedirect(w, r, "/media?ok=admin.saved")
+}
+
+// saveImageFile validates an uploaded image and stores it under the media
+// directory plus the media table. It returns the relative media path, or an
+// i18n error key when the upload is rejected.
+func (a *App) saveImageFile(u *model.User, file multipart.File, header *multipart.FileHeader) (string, string) {
+	limit := int64(a.cfg.MaxUploadMB) << 20
+	if header.Size > limit {
+		return "", "error.upload_size"
 	}
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(file, head)
@@ -845,55 +867,40 @@ func (a *App) adminUpload(w http.ResponseWriter, r *http.Request) {
 		ctype = "image/svg+xml"
 	}
 	if ext == "" {
-		a.uploadError(w, r, "error.upload_type")
-		return
+		return "", "error.upload_type"
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		a.uploadError(w, r, "error.server")
-		return
+		return "", "error.server"
 	}
 	now := time.Now().UTC()
 	rel := filepath.Join(now.Format("2006"), now.Format("01"))
 	dir := filepath.Join(a.cfg.MediaDir(), rel)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		a.uploadError(w, r, "error.server")
-		return
+		return "", "error.server"
 	}
 	name, err := security.RandomToken(12)
 	if err != nil {
-		a.uploadError(w, r, "error.server")
-		return
+		return "", "error.server"
 	}
 	cleanName := name + ext
 	full := filepath.Join(dir, cleanName)
 	dst, err := os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
-		a.uploadError(w, r, "error.server")
-		return
+		return "", "error.server"
 	}
 	written, err := io.Copy(dst, io.LimitReader(file, limit+1))
 	closeErr := dst.Close()
 	if err != nil || closeErr != nil || written > limit {
 		_ = os.Remove(full)
-		a.uploadError(w, r, "error.upload_size")
-		return
+		return "", "error.upload_size"
 	}
 	relPath := filepath.ToSlash(filepath.Join(rel, cleanName))
 	m := &model.Media{UploaderID: u.ID, Filename: header.Filename, Path: relPath, MIME: ctype, Size: written}
 	if _, err := a.store.CreateMedia(m); err != nil {
 		_ = os.Remove(full)
-		a.uploadError(w, r, "error.server")
-		return
+		return "", "error.server"
 	}
-	wantJSON := r.URL.Query().Get("json") == "1" || strings.Contains(r.Header.Get("Accept"), "application/json")
-	if wantJSON {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"url": "/media/" + relPath, "path": relPath, "mime": ctype,
-		})
-		return
-	}
-	areaRedirect(w, r, "/media?ok=admin.saved")
+	return relPath, ""
 }
 
 func (a *App) uploadError(w http.ResponseWriter, r *http.Request, key string) {
@@ -944,12 +951,68 @@ func (a *App) adminSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
-	if a.requireAdmin(w, r) == nil {
+	u := a.requireAdmin(w, r)
+	if u == nil {
+		return
+	}
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		if err := r.ParseMultipartForm(int64(a.cfg.MaxUploadMB) << 20); err != nil {
+			http.Redirect(w, r, "/admin/settings?err=error.upload_size", http.StatusSeeOther)
+			return
+		}
+	} else if err := r.ParseForm(); err != nil {
+		http.Redirect(w, r, "/admin/settings?err=error.bad_request", http.StatusSeeOther)
 		return
 	}
 	kv := map[string]string{
 		"registration_open": checkbox(r, "registration_open"),
 		"newsletter_auto":   checkbox(r, "newsletter_auto"),
+	}
+	// Site identity: name, description and logo (link to a media file or
+	// upload a new image). Only fields present in the form are changed, so
+	// older/partial forms keep the existing identity. Defaults are Blogfreely's.
+	if vals, ok := r.Form["site_name"]; ok {
+		siteName := strings.TrimSpace(vals[0])
+		if siteName == "" || utf8.RuneCountInString(siteName) > 100 {
+			http.Redirect(w, r, "/admin/settings?err=admin.invalid_site_name", http.StatusSeeOther)
+			return
+		}
+		kv["site_name"] = siteName
+	}
+	if vals, ok := r.Form["site_description"]; ok {
+		siteDesc := strings.TrimSpace(vals[0])
+		if utf8.RuneCountInString(siteDesc) > 300 {
+			http.Redirect(w, r, "/admin/settings?err=error.bad_request", http.StatusSeeOther)
+			return
+		}
+		kv["site_description"] = siteDesc
+	}
+	logoChanged := false
+	logo := strings.TrimSpace(r.FormValue("site_logo"))
+	if r.FormValue("clear_logo") == "1" {
+		logo = ""
+		logoChanged = true
+	} else if file, header, err := r.FormFile("logo_file"); err == nil {
+		defer file.Close()
+		if header != nil && header.Size > 0 {
+			rel, key := a.saveImageFile(u, file, header)
+			if key != "" {
+				http.Redirect(w, r, "/admin/settings?err="+key, http.StatusSeeOther)
+				return
+			}
+			logo = "/media/" + rel
+			logoChanged = true
+		}
+	} else if _, ok := r.Form["site_logo"]; ok {
+		logoChanged = true
+	}
+	if logoChanged {
+		sanitized, ok := sanitizeSiteLogo(logo)
+		if !ok {
+			http.Redirect(w, r, "/admin/settings?err=admin.invalid_logo", http.StatusSeeOther)
+			return
+		}
+		kv["site_logo"] = sanitized
 	}
 	for _, key := range []string{"registration_daily_limit", "daily_post_limit"} {
 		n, err := strconv.Atoi(strings.TrimSpace(r.FormValue(key)))
