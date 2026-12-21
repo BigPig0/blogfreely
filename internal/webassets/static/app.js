@@ -59,6 +59,41 @@
     el.addEventListener("mousedown", unlock);
   });
 
+  // Blog settings: load the selected theme's full stylesheet into the custom
+  // CSS textarea as a starting template, and keep the "view theme CSS" link
+  // pointing at the selected theme. The prefix before /themes/ is taken from
+  // the page itself so it also works when the site is mounted under a path.
+  document.querySelectorAll("[data-fill-theme-css]").forEach(function (btn) {
+    var form = btn.closest("form");
+    if (!form) return;
+    var sel = form.querySelector('select[name="theme"]');
+    var ta = form.querySelector('textarea[name="custom_css"]');
+    var view = form.querySelector("[data-theme-css-link]");
+    if (!sel || !ta) return;
+    function themePrefix() {
+      var link = document.querySelector('link[rel="stylesheet"][href*="/themes/"]');
+      if (link) {
+        return link.getAttribute("href").replace(/\/themes\/[^\/?#]+\.css.*$/, "");
+      }
+      var v = view && view.getAttribute("href") || "";
+      return v.replace(/\/themes\/[^\/?#]+\.css.*$/, "");
+    }
+    function themeURL(theme) {
+      return themePrefix() + "/themes/" + encodeURIComponent(theme) + ".css";
+    }
+    if (view) {
+      sel.addEventListener("change", function () { view.setAttribute("href", themeURL(sel.value)); });
+    }
+    btn.addEventListener("click", function () {
+      var ask = btn.getAttribute("data-confirm-text");
+      if (ta.value.trim() && ask && !window.confirm(ask)) return;
+      fetch(themeURL(sel.value), {credentials: "same-origin"})
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+        .then(function (css) { ta.value = css.replace(/\s+$/, "") + "\n"; ta.focus(); })
+        .catch(function () { window.alert(btn.getAttribute("data-fail-text") || "failed"); });
+    });
+  });
+
   // Reveal buttons for secret values (backup / restore keys).
   document.querySelectorAll("[data-toggle-secret]").forEach(function (btn) {
     btn.addEventListener("click", function () {

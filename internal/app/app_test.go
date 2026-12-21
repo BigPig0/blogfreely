@@ -1538,3 +1538,85 @@ func TestAPITokenShownInTableOnceAndCopyable(t *testing.T) {
 		t.Fatalf("legacy token should render no copy button, copy buttons = %d", n)
 	}
 }
+
+func TestBlogThemeIsPerBlogIndependentOfViewer(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	blogs, err := site.store.BlogsByOwner(admin.ID)
+	if err != nil || len(blogs) == 0 {
+		t.Fatalf("admin blogs: %v", err)
+	}
+	adminBlog := blogs[0]
+
+	// Custom CSS must pass sanitization (no "<", "@import", etc.)
+	adminCSS := ".custom-marker{color:red}"
+	if err := site.store.SetBlogTheme(adminBlog.ID, "dark", adminCSS); err != nil {
+		t.Fatal(err)
+	}
+	member := site.createMember(t, "member", "member-password")
+	memberBlog := site.createBlog(t, member.ID, "member-blog", "Member Blog", "")
+	if err := site.store.SetBlogTheme(memberBlog.ID, "paper", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Anonymous visitor sees the blog's own theme and custom CSS.
+	resp, anon := site.get(t, "/"+adminBlog.Alias+"/")
+	if resp.StatusCode != 200 {
+		t.Fatalf("blog page = %d", resp.StatusCode)
+	}
+	if !strings.Contains(anon, "/themes/dark.css") || !strings.Contains(anon, adminCSS) {
+		t.Fatalf("anonymous view does not use the blog's own theme/custom css")
+	}
+
+	// Signed-in admin sees another blog with that blog's theme, too.
+	site.login(t)
+	_, seen := site.get(t, "/member-blog/")
+	if !strings.Contains(seen, "/themes/paper.css") {
+		t.Fatalf("admin viewing member blog did not get paper theme")
+	}
+
+	// Site home never follows the viewer's own blog theme (site default only).
+	_, home := site.get(t, "/")
+	if strings.Contains(home, "/themes/paper.css") || strings.Contains(home, "/themes/dark.css") {
+		t.Fatalf("home page leaked a personal blog theme")
+	}
+	if !strings.Contains(home, "/themes/default.css") {
+		t.Fatalf("home page does not use the site default theme")
+	}
+
+	// Member's own view: home still site default, other blog still dark.
+	site.client.Jar, _ = cookiejar.New(nil)
+	site.loginAs(t, "member", "member-password")
+	_, memberHome := site.get(t, "/")
+	if strings.Contains(memberHome, "/themes/paper.css") || !strings.Contains(memberHome, "/themes/default.css") {
+		t.Fatalf("member home page should use the site default theme, not their blog theme")
+	}
+	_, memberView := site.get(t, "/"+adminBlog.Alias+"/")
+	if !strings.Contains(memberView, "/themes/dark.css") || !strings.Contains(memberView, adminCSS) {
+		t.Fatalf("member viewing admin blog did not get dark theme + custom css")
+	}
+	_, ownView := site.get(t, "/member-blog/")
+	if !strings.Contains(ownView, "/themes/paper.css") {
+		t.Fatalf("member own blog should use its paper theme")
+	}
+
+	// Blog settings page explains the theme/custom CSS relationship and
+	// offers the initial template (load button + view link).
+	site.client.Jar, _ = cookiejar.New(nil)
+	site.login(t)
+	_, settings := site.get(t, "/me/blogs")
+	for _, want := range []string{
+		"博客主题（基础样式）", "初始模板", "data-fill-theme-css",
+		"data-theme-css-link", `href="/themes/dark.css"`, "载入所选主题 CSS 作为模板",
+	} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("blog settings page missing %q", want)
+		}
+	}
+
+	// The theme stylesheet itself is available as the template.
+	resp, css := site.get(t, "/themes/dark.css")
+	if resp.StatusCode != 200 || !strings.Contains(css, "--bg") {
+		t.Fatalf("theme css endpoint: status=%d len=%d", resp.StatusCode, len(css))
+	}
+}

@@ -40,7 +40,7 @@
       <div class="form-grid">
         <label>{{t "common.title"}}<input type="text" name="title" value="{{.Title}}" required maxlength="120"></label>
         <label>{{t "common.summary"}}<input type="text" name="description" value="{{.Description}}" maxlength="300"></label>
-        <label>{{t "admin.default_theme"}}
+        <label>{{t "admin.blog_theme"}}
           <select name="theme">
             <option value="default" {{if eq .Theme "default"}}selected{{end}}>Default</option>
             <option value="paper" {{if eq .Theme "paper"}}selected{{end}}>Paper</option>
@@ -57,7 +57,16 @@
         </label>
       </div>
       <label class="checkline"><input type="checkbox" name="ap_enabled" value="1" {{if .APEnabled}}checked{{end}}> {{t "blog.follow"}} (ActivityPub)</label>
-      <label>{{t "admin.custom_css"}}<textarea name="custom_css" rows="4">{{.CustomCSS}}</textarea></label>
+      <p class="muted small">{{t "admin.theme_hint"}}</p>
+      <label>{{t "admin.custom_css"}}
+        <textarea name="custom_css" rows="8" placeholder="{{t "admin.custom_css_placeholder"}}">{{.CustomCSS}}</textarea>
+      </label>
+      <div class="form-row">
+        <button class="btn btn-sm" type="button" data-fill-theme-css
+                data-confirm-text="{{t "admin.theme_css_overwrite"}}"
+                data-fail-text="{{t "admin.theme_css_load_failed"}}">{{t "admin.load_theme_css"}}</button>
+        <a class="btn btn-sm btn-ghost" data-theme-css-link href="/themes/{{.Theme}}.css" target="_blank" rel="noopener">{{t "admin.view_theme_css"}}</a>
+      </div>
       <div class="stack">
         <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" {{if .CommentsEnabled}}checked{{end}}> {{t "admin.comments_enabled"}}<input type="hidden" name="comments_enabled" value="0"></label>
         <label class="checkline"><input type="checkbox" name="comments_guest" value="1" {{if .CommentsGuest}}checked{{end}}> {{t "admin.comments_guest"}}<input type="hidden" name="comments_guest" value="0"></label>

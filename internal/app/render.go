@@ -100,7 +100,6 @@ type Page struct {
 	CurrentPath    string
 	CommentsOn     bool
 	GuestComments  bool
-	Theme          string
 }
 
 // Pagination describes a page of results.
@@ -298,11 +297,10 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 			p.OGImage = firstImageURL(p.Post.ContentHTML, a.cfg.BaseURL)
 		}
 	}
+	// Theme is per blog, never per viewer: pages of a blog always use that
+	// blog's own theme and custom CSS; all other pages use the site default.
 	theme := a.defaultTheme()
-	if p.Theme != "" && validThemeName(p.Theme) {
-		theme = p.Theme
-	}
-	if p.Blog != nil && p.Blog.Theme != "" {
+	if p.Blog != nil && validThemeName(p.Blog.Theme) {
 		theme = p.Blog.Theme
 	}
 	if !validThemeName(theme) {

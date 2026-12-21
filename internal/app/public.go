@@ -61,11 +61,6 @@ func (a *App) home(w http.ResponseWriter, r *http.Request) {
 		for _, id := range ids {
 			p.Following[id] = true
 		}
-		// Signed-in readers see the site with the theme configured for their
-		// own blog, so the home page matches their writing space.
-		if blogs, err := a.store.BlogsByOwner(u.ID); err == nil && len(blogs) > 0 {
-			p.Theme = blogs[0].Theme
-		}
 	}
 	a.render(w, r, 200, "home", p)
 }
