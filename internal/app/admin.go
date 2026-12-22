@@ -461,6 +461,9 @@ func (a *App) adminPostUpdate(w http.ResponseWriter, r *http.Request) {
 	if p.Status == "published" {
 		a.onPostPublished(r, p, blog, !wasPublished)
 	}
+	if wasPublished && (p.Status != "published" || p.Path() != previous.Path()) {
+		a.indexNowPing(a.abs(previous.Path()))
+	}
 	areaRedirect(w, r, "/posts?ok=admin.saved")
 }
 
@@ -487,6 +490,7 @@ func (a *App) adminPostDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.store.DeletePost(id)
 	a.invalidateBlogPages(r, p.BlogAlias)
+	a.indexNowPing(a.abs(p.Path()))
 	areaRedirect(w, r, "/posts?ok=admin.deleted")
 }
 

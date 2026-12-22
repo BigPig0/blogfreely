@@ -576,7 +576,7 @@ func isSearchPagePath(p string) bool {
 
 func isGlobalListingPath(p string) bool {
 	switch p {
-	case "/", "/archive", "/search", "/feed.xml", "/rss.xml", "/sitemap.xml":
+	case "/", "/archive", "/search", "/feed.xml", "/rss.xml", "/sitemap.xml", "/llms.txt":
 		return true
 	}
 	return strings.HasPrefix(p, "/search/") || strings.HasPrefix(p, "/tags/")
@@ -656,7 +656,7 @@ func etagMatches(header, etag string) bool {
 // admin, APIs, federation, assets) is never shared.
 func isPublicPagePath(p string) bool {
 	switch p {
-	case "/", "/archive", "/search", "/feed.xml", "/rss.xml", "/sitemap.xml":
+	case "/", "/archive", "/search", "/feed.xml", "/rss.xml", "/sitemap.xml", "/llms.txt":
 		return true
 	}
 	if strings.HasPrefix(p, "/search/") || strings.HasPrefix(p, "/tags/") {
@@ -679,7 +679,7 @@ func isPublicPagePath(p string) bool {
 // endpoints.
 func isAssetPath(p string) bool {
 	switch p {
-	case "/favicon.ico", "/healthz", "/robots.txt", "/sitemap.xml", "/feed.xml", "/rss.xml":
+	case "/favicon.ico", "/healthz", "/robots.txt", "/sitemap.xml", "/llms.txt", "/feed.xml", "/rss.xml":
 		return true
 	}
 	for _, prefix := range []string{

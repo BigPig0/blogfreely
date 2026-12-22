@@ -108,6 +108,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) (*App, error) 
 	if err := a.seedSettings(); err != nil {
 		return nil, err
 	}
+	a.ensureIndexNowKey()
 	a.migrateLegacySyncConfig()
 	if err := a.parseTemplates(); err != nil {
 		return nil, err
@@ -154,6 +155,10 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /nodeinfo/2.1", a.nodeInfo)
 	mux.HandleFunc("GET /robots.txt", a.robots)
 	mux.HandleFunc("GET /sitemap.xml", a.sitemap)
+	mux.HandleFunc("GET /llms.txt", a.llmsTxt)
+	if key := a.store.Setting("indexnow_key", ""); validIndexNowKey(key) {
+		mux.HandleFunc("GET /"+key+".txt", a.indexNowKeyFile)
+	}
 	mux.HandleFunc("GET /feed.xml", a.siteFeed)
 	mux.HandleFunc("GET /rss.xml", a.siteFeed)
 

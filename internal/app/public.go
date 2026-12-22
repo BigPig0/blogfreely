@@ -43,14 +43,15 @@ func (a *App) home(w http.ResponseWriter, r *http.Request) {
 	stats["comments"], _ = a.store.CountComments("approved")
 
 	p := &Page{
-		Title:        a.siteName(),
-		Description:  a.siteDescription(),
-		Posts:        latest,
-		HotPosts:     hot,
-		RandomPosts:  random,
-		PopularBlogs: popular,
-		Tags:         tags,
-		Stats:        stats,
+		Title:          a.siteName(),
+		Description:    a.siteDescription(),
+		Posts:          latest,
+		HotPosts:       hot,
+		RandomPosts:    random,
+		PopularBlogs:   popular,
+		Tags:           tags,
+		Stats:          stats,
+		StructuredData: a.siteStructuredData(),
 	}
 
 	if u != nil {
@@ -214,16 +215,17 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 		lang = i18n.Normalize(blog.Language)
 	}
 	a.render(w, r, 200, "blog", &Page{
-		Title:       title,
-		Description: blog.Description,
-		Blog:        blog,
-		Lang:        lang,
-		Posts:       posts,
-		Pagination:  paginate(r, total, postsPerPage, page),
-		Followers:   followers,
-		Handle:      "@" + blog.Alias + "@" + a.host,
-		IsOwner:     u != nil && (u.IsAdmin() || u.ID == blog.OwnerID),
-		IsFollowing: isFollowing,
+		Title:          title,
+		Description:    blog.Description,
+		Blog:           blog,
+		Lang:           lang,
+		Posts:          posts,
+		Pagination:     paginate(r, total, postsPerPage, page),
+		Followers:      followers,
+		Handle:         "@" + blog.Alias + "@" + a.host,
+		IsOwner:        u != nil && (u.IsAdmin() || u.ID == blog.OwnerID),
+		IsFollowing:    isFollowing,
+		StructuredData: a.blogStructuredData(blog, posts),
 	})
 }
 
@@ -247,6 +249,7 @@ func (a *App) blogSearch(w http.ResponseWriter, r *http.Request) {
 		Description: blog.Description,
 		Blog:        blog,
 		Query:       q,
+		Robots:      "noindex,follow",
 	}
 	if q != "" {
 		switch {
@@ -323,10 +326,18 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 	if v := r.URL.Query().Get("reply"); v != "" {
 		_, _ = fmtSscan(v, &parentID)
 	}
+	related, _ := a.store.RelatedPosts(blog.ID, post.ID, 4)
+	older, newer, _ := a.store.AdjacentPosts(blog.ID, post.PublishedAt, post.ID)
+	lang := ""
+	if blog.Language != "" {
+		lang = i18n.Normalize(blog.Language)
+	}
 	a.render(w, r, 200, "post", &Page{
 		Title:         post.Title + " — " + blog.Title,
 		Description:   post.Summary,
 		Canonical:     a.abs(post.Path()),
+		Lang:          lang,
+		Robots:        "index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1",
 		Blog:          blog,
 		Post:          post,
 		Comments:      comments,
@@ -335,6 +346,9 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		ParentID:      parentID,
 		IsOwner:       isOwner,
 		IsFollowing:   isFollowing,
+		Related:       related,
+		Prev:          older,
+		Next:          newer,
 	})
 }
 
@@ -441,8 +455,9 @@ func (a *App) searchPage(w http.ResponseWriter, r *http.Request) {
 	q := store.NormalizeSearchQuery(r.URL.Query().Get("q"))
 	lang := currentLang(r)
 	p := &Page{
-		Title: a.i18n.T(lang, "search.title") + " — " + a.siteName(),
-		Query: q,
+		Title:  a.i18n.T(lang, "search.title") + " — " + a.siteName(),
+		Query:  q,
+		Robots: "noindex,follow",
 	}
 	if q == "" {
 		a.render(w, r, 200, "search", p)

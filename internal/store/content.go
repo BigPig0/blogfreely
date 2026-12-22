@@ -726,6 +726,70 @@ func (s *Store) PostsByTag(blogID int64, tagSlug string, offset, limit int) ([]*
 	return out, nil
 }
 
+// RelatedPosts returns published posts in the same blog that share tags with
+// postID, most shared tags first, so article pages link to sibling content.
+func (s *Store) RelatedPosts(blogID, postID int64, limit int) ([]*model.Post, error) {
+	if limit <= 0 || limit > 10 {
+		limit = 4
+	}
+	rows, err := s.DB().Query(`SELECT `+postCols+postFrom+`
+		JOIN post_tags pt ON pt.post_id=p.id
+		JOIN tags t ON t.id=pt.tag_id
+		WHERE p.blog_id=? AND p.status='published' AND p.id<>?
+			AND t.id IN (SELECT tag_id FROM post_tags WHERE post_id=?)
+		GROUP BY p.id
+		ORDER BY COUNT(DISTINCT t.id) DESC,
+			COALESCE(NULLIF(p.published_at,''),p.created_at) DESC, p.id DESC
+		LIMIT ?`, blogID, postID, postID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AdjacentPosts returns the published neighbours of a post in its blog:
+// older is the previous post, newer the next one. Missing neighbours are nil.
+func (s *Store) AdjacentPosts(blogID int64, publishedAt string, id int64) (older, newer *model.Post, err error) {
+	const key = `COALESCE(NULLIF(p.published_at,''),p.created_at)`
+	scan := func(q string, args ...any) (*model.Post, error) {
+		p, err := scanPost(s.DB().QueryRow(q, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return p, err
+	}
+	older, err = scan(`SELECT `+postCols+postFrom+`
+		WHERE p.blog_id=? AND p.status='published' AND p.id<>?
+			AND (`+key+` < ? OR (`+key+` = ? AND p.id < ?))
+		ORDER BY `+key+` DESC, p.id DESC LIMIT 1`, blogID, id, publishedAt, publishedAt, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	newer, err = scan(`SELECT `+postCols+postFrom+`
+		WHERE p.blog_id=? AND p.status='published' AND p.id<>?
+			AND (`+key+` > ? OR (`+key+` = ? AND p.id > ?))
+		ORDER BY `+key+` ASC, p.id ASC LIMIT 1`, blogID, id, publishedAt, publishedAt, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return older, newer, nil
+}
+
 func (s *Store) CountPostsByTag(blogID int64, tagSlug string) (int, error) {
 	var n int
 	args := []any{tagSlug}

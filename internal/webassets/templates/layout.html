@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title>
 {{if .Description}}<meta name="description" content="{{.Description}}">{{end}}
+{{if .Robots}}<meta name="robots" content="{{.Robots}}">{{end}}
 <link rel="canonical" href="{{.Canonical}}">
 <meta property="og:site_name" content="{{.SiteName}}">
 <meta property="og:title" content="{{.Title}}">
@@ -27,7 +28,7 @@
 {{if eq .Lang "zh-CN"}}<script src="{{asset "/static/vendor/toastui/zh-cn.min.js"}}" defer></script>{{end}}
 <script src="{{asset "/static/editor.js"}}" defer></script>
 {{end}}
-<link rel="alternate" type="application/rss+xml" title="{{.SiteName}}" href="/feed.xml">
+<link rel="alternate" type="application/rss+xml" title="{{if .Blog}}{{.Blog.Title}}{{else}}{{.SiteName}}{{end}}" href="{{if .Blog}}/{{.Blog.Alias}}/feed.xml{{else}}/feed.xml{{end}}">
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 </head>
 <body{{if .Blog}} class="blog-interface"{{end}}>

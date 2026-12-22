@@ -16,11 +16,11 @@
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
 * 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音，用于 API/MCP 兼容与内部唯一标识）、永久链接 `/{博客别名}/YYYY/MM/DD/{文章ID}`、旧的 `/{博客别名}/{slug}` 与改名前的历史 slug 均 301 到当前永久链接、标签、置顶、定时发布（UTC）与修订历史（每篇保留 20 版，可一键恢复）
 * 评论：每个博客独立设置评论开关、游客评论与先审后发，支持审核、回复与删除；登录用户评论使用账号昵称；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
-* 分享：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org BlogPosting JSON-LD（CSP 内容哈希放行）
+* 分享与 SEO：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org `BlogPosting` + `BreadcrumbList` JSON-LD，首页 `WebSite` + `SearchAction`，博客页 `Blog` + `ItemList`，并带 `og:image`、语言、标签关键词、字数与相关文章/上一篇下一篇内链（CSP 内容哈希放行）；搜索页 `noindex,follow`，文章页 `max-image-preview:large`
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
 * 页面：站点名称、简介与 Logo 可在后台「设置」中配置（默认站点名 Blogfreely，Logo 留空显示站点名首字）；博客页与文章页页脚展示当前博客的名称与摘要，首页与跨博客页面展示站点信息；博客自己的文章列表不重复显示博客名/作者角标（跨博客列表与文章页保留）
-* 输出：站点/博客 RSS（`feed.xml`、`rss.xml`）、`sitemap.xml`、`robots.txt`
+* 输出：站点/博客 RSS（`feed.xml`、`rss.xml`，含全文、语言、Logo 与 `dc:creator`）、`sitemap.xml`（含图片、精确 `lastmod`、标签页）、`robots.txt`（显式放行搜索与 AI 爬虫、屏蔽后台/搜索页）、`llms.txt`（站点/博客/近期文章与接口摘要）；文章发布、更新、删除时通过 IndexNow（Bing 等）主动推送，未发布/删除同步通知；IndexNow key 持久化于站点设置 `/indexnow_key`
 * API：`/api/v1` 文章与集合接口，`Authorization: Bearer <API Token>` 鉴权
 * 界面：简体中文 / English，主题 default / dark / mono / paper / painkiller
 * 治理：系统设置可限制每日公开注册数（默认 30）与每用户每日发帖数（默认 100）；两者填 0 表示不限，管理员手动创建的账号不计入注册上限
@@ -50,7 +50,7 @@
 静态资源与页面走两套不同的策略，代理和 CDN 都不需要额外配置就能拿到正确行为。
 
 * **静态资源**：模板通过 `asset` 函数给 `/static/*.css|js` 与 `/themes/*.css` 追加内容哈希（`?v=…`）。带当前哈希的 URL 返回 `Cache-Control: public, max-age=31536000, immutable`，内容变化时 URL 随之变化；不带哈希的裸路径仍只缓存 1 小时，因此旧页面不会拿到过期文件。静态资源不再下发 `bf_csrf` Cookie。
-* **匿名公开页**：首页、博客页、文章页、归档、标签、无查询词的搜索页以及站点/博客 RSS、`sitemap.xml` 在内存中各保留一份渲染结果（默认 2 分钟，最多 512 页，单页上限 1 MiB，总内存硬上限 32 MiB，按 LRU 淘汰）。命中时不再查库、不再执行模板；同一页并发未命中时只渲染一次（singleflight）。搜索带 `q` 时结果页直接 `no-store` 且不进入服务端缓存，避免任意查询词撑爆内存；`utm_*` 等跟踪参数会在缓存键和渲染请求中归一化，不产生重复缓存项。
+* **匿名公开页**：首页、博客页、文章页、归档、标签、无查询词的搜索页以及站点/博客 RSS、`sitemap.xml`、`llms.txt` 在内存中各保留一份渲染结果（默认 2 分钟，最多 512 页，单页上限 1 MiB，总内存硬上限 32 MiB，按 LRU 淘汰）。命中时不再查库、不再执行模板；同一页并发未命中时只渲染一次（singleflight）。搜索带 `q` 时结果页直接 `no-store` 且不进入服务端缓存，避免任意查询词撑爆内存；`utm_*` 等跟踪参数会在缓存键和渲染请求中归一化，不产生重复缓存项。
 * **分范围失效**：文章与评论写入只失效该博客页面和首页/归档/标签/搜索/Feed/Sitemap 等跨博客聚合页，其他博客的缓存继续命中；站点级设置、博客创建/编辑/删除、未知写路径等仍保守地清空全部缓存。成功的写请求才会失效（HTTP 状态码 < 400），失败登录或被拒绝的请求不会清缓存；失效之前开始、之后才完成的旧渲染不会回填。响应带 `Set-Cookie` 时自动降级为 `no-store`，绝不进入共享缓存。
 * **Feed 与 Sitemap**：RSS 与 `sitemap.xml` 同样返回基于内容的 `ETag` 和 `Cache-Control: public, max-age=300, s-maxage=300`，支持 `If-None-Match` 返回 `304`，并复用上述内存缓存与失效逻辑。
 * **永久链接与旧链接**：文章规范地址是 `/{博客别名}/YYYY/MM/DD/{文章ID}`（UTC 发布日期，草稿或未发布文章按创建日期）；日期写错、博客别名大小写不同或同 ID 的其他日期拼写都会 301 到唯一规范地址。旧版 `/{博客别名}/{slug}` 链接与文章改名前的 slug（保存在 `post_slugs` 中）也会 301 到当前永久链接，并保留可识别的查询参数；新文章复用旧 slug 时以新文章为准，删除文章自动清理历史。页面、Feed、Sitemap、ActivityPub、API、MCP、后台预览、搜索与评论锚点统一使用该规范地址。SQLite 为定时发布、评论用户、媒体上传者等查询补充了索引；进程启动时及每 6 小时执行 `PRAGMA optimize`。

@@ -220,6 +220,7 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasPublished := p.Status == "published"
+	oldPath := p.Path()
 	if in.Title != nil {
 		p.Title = strings.TrimSpace(*in.Title)
 	}
@@ -270,6 +271,9 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 	if p.Status == "published" {
 		a.onPostPublished(r, p, blog, !wasPublished)
 	}
+	if wasPublished && (p.Status != "published" || p.Path() != oldPath) {
+		a.indexNowPing(a.abs(oldPath))
+	}
 	writeJSON(w, 200, apiPostView(p))
 }
 
@@ -299,6 +303,7 @@ func (a *App) apiPostDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.store.DeletePost(id)
 	a.invalidateBlogPages(r, p.BlogAlias)
+	a.indexNowPing(a.abs(p.Path()))
 	writeJSON(w, 200, map[string]any{"deleted": true})
 }
 

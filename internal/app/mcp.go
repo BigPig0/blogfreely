@@ -550,6 +550,7 @@ func (a *App) mcpUpdatePost(u *model.User, r *http.Request, raw json.RawMessage)
 		return "", fmt.Errorf("forbidden: post does not belong to this account")
 	}
 	wasPublished := p.Status == "published"
+	oldPath := p.Path()
 	if in.Title != nil {
 		title := strings.TrimSpace(*in.Title)
 		if title == "" {
@@ -595,6 +596,9 @@ func (a *App) mcpUpdatePost(u *model.User, r *http.Request, raw json.RawMessage)
 	if p.Status == "published" {
 		a.onPostPublished(r, p, blog, !wasPublished)
 	}
+	if wasPublished && (p.Status != "published" || p.Path() != oldPath) {
+		a.indexNowPing(a.abs(oldPath))
+	}
 	return mcpJSON(map[string]any{
 		"id": p.ID, "blog": p.BlogAlias, "slug": p.Slug, "title": p.Title,
 		"status": p.Status, "pinned": p.Pinned,
@@ -626,6 +630,7 @@ func (a *App) mcpDeletePost(u *model.User, r *http.Request, raw json.RawMessage)
 	}
 	_ = a.store.DeletePost(in.ID)
 	a.invalidateBlogPages(r, p.BlogAlias)
+	a.indexNowPing(a.abs(p.Path()))
 	return mcpJSON(map[string]any{"deleted": true, "id": in.ID}), nil
 }
 

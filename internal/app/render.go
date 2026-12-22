@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"html"
 	"html/template"
@@ -44,6 +43,7 @@ type Page struct {
 	ThemeCSS        string
 	CustomCSS       template.CSS
 	Nonce           string
+	Robots          string
 	OGType          string
 	OGImage         string
 	StructuredData  template.JS
@@ -293,10 +293,15 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 		p.OGType = "article"
 	}
 	if p.Post != nil && p.Blog != nil {
-		p.StructuredData = a.postStructuredData(p.Blog, p.Post)
 		if p.OGImage == "" {
 			p.OGImage = firstImageURL(p.Post.ContentHTML, a.cfg.BaseURL)
 		}
+		if p.StructuredData == "" {
+			p.StructuredData = a.postStructuredData(p.Blog, p.Post, p.OGImage)
+		}
+	}
+	if p.Robots == "" && (isAdminPath(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/me")) {
+		p.Robots = "noindex,nofollow"
 	}
 	// Theme is per blog, never per viewer: pages of a blog always use that
 	// blog's own theme and custom CSS; all other pages use the site default.
@@ -535,34 +540,6 @@ func staticHandler() http.Handler {
 
 func isAlnum(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-// postStructuredData builds schema.org BlogPosting JSON-LD for a published
-// post. encoding/json escapes HTML characters, so it is safe to place in a
-// script element guarded by a per-request CSP nonce.
-func (a *App) postStructuredData(b *model.Blog, p *model.Post) template.JS {
-	pageURL := a.abs(p.Path())
-	author := b.Title
-	if author == "" {
-		author = p.AuthorName
-	}
-	obj := map[string]any{
-		"@context":         "https://schema.org",
-		"@type":            "BlogPosting",
-		"headline":         p.Title,
-		"description":      p.Summary,
-		"datePublished":    p.PublishedAt,
-		"dateModified":     p.UpdatedAt,
-		"mainEntityOfPage": pageURL,
-		"url":              pageURL,
-		"author":           map[string]any{"@type": "Person", "name": author},
-		"publisher":        map[string]any{"@type": "Organization", "name": a.siteName()},
-	}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return ""
-	}
-	return template.JS(data)
 }
 
 var imgSrcPattern = regexp.MustCompile(`(?i)<img[^>]+src="([^"]+)"`)

@@ -40,6 +40,28 @@
     </div>
   </article>
 
+  {{if or .Prev .Next}}
+  <nav class="pagination post-nav">
+    {{if .Prev}}<a class="btn btn-sm" href="{{.Prev.Path}}" title="{{.Prev.Title}}">← {{t "common.prev"}}</a>{{else}}<span></span>{{end}}
+    {{if .Next}}<a class="btn btn-sm" href="{{.Next.Path}}" title="{{.Next.Title}}">{{t "common.next"}} →</a>{{end}}
+  </nav>
+  {{end}}
+
+  {{if .Related}}
+  <section class="home-section related-posts">
+    <div class="section-head"><div><h2>{{t "post.related"}}</h2></div></div>
+    <div class="mini-post-grid">
+      {{range .Related}}
+      <a class="mini-post" href="{{.Path}}">
+        <h3>{{.Title}}</h3>
+        <p>{{if .Summary}}{{.Summary}}{{else}}{{excerpt .ContentText 80}}{{end}}</p>
+        <time datetime="{{rfc3339 .PublishedAt}}">{{date .PublishedAt}}</time>
+      </a>
+      {{end}}
+    </div>
+  </section>
+  {{end}}
+
   <section id="comments" class="comments">
     <h2>{{t "post.comments"}} <span class="muted">({{len .Comments}})</span></h2>
     {{if .CommentTree}}

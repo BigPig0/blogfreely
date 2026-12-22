@@ -510,6 +510,9 @@ func (a *App) onPostPublished(r *http.Request, p *model.Post, b *model.Blog, isN
 	if isNew {
 		a.autoNewsletter(p)
 	}
+	if p.BlogAlias != "" {
+		a.indexNowPing(a.abs(p.Path()))
+	}
 }
 
 func (a *App) enqueueFollowers(b *model.Blog, payload string) {
