@@ -103,7 +103,7 @@ func (a *App) commentPost(w http.ResponseWriter, r *http.Request) {
 	if user == nil && linkCount(content) > 3 {
 		status = "spam"
 	}
-	if user != nil && (user.IsAdmin() || user.ID == post.AuthorID) {
+	if user != nil && user.ID == post.AuthorID {
 		status = "approved"
 	}
 	c := &model.Comment{
@@ -166,35 +166,20 @@ func templateEscape(s string) string {
 	return r.Replace(s)
 }
 
-// canModerate checks whether user may edit/delete a comment.
-func (a *App) canModerate(user *model.User, c *model.Comment) bool {
-	if user == nil || c == nil {
-		return false
-	}
-	if user.IsAdmin() {
+// canModerateComment reports whether the actor may moderate a comment:
+// administrators can moderate any; a site user only comments on their own post.
+func canModerateComment(adm *model.Admin, u *model.User, post *model.Post) bool {
+	if adm != nil {
 		return true
 	}
-	post, err := a.store.PostByID(c.PostID)
-	return err == nil && post.AuthorID == user.ID
-}
-
-func (a *App) canModerateArea(user *model.User, c *model.Comment, adminArea bool) bool {
-	if adminArea {
-		return a.canModerate(user, c)
-	}
-	if user == nil || c == nil {
-		return false
-	}
-	post, err := a.store.PostByID(c.PostID)
-	return err == nil && post.AuthorID == user.ID
+	return u != nil && post != nil && post.AuthorID == u.ID
 }
 
 func (a *App) adminComments(w http.ResponseWriter, r *http.Request) {
-	u := a.areaUser(w, r)
-	if u == nil {
+	u, adm := a.areaActor(w, r)
+	if u == nil && adm == nil {
 		return
 	}
-	adminArea := isAdminArea(r)
 	status := r.URL.Query().Get("status")
 	if status != "pending" && status != "approved" && status != "spam" {
 		status = ""
@@ -207,7 +192,7 @@ func (a *App) adminComments(w http.ResponseWriter, r *http.Request) {
 		pending  int
 		err      error
 	)
-	if adminArea {
+	if adm != nil {
 		comments, err = a.store.ListComments(status, (page-1)*per, per)
 		total, _ = a.store.CountComments(status)
 		pending, _ = a.store.CountComments("pending")
@@ -230,14 +215,17 @@ func (a *App) adminComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminCommentStatus(w http.ResponseWriter, r *http.Request) {
-	u := a.areaUser(w, r)
-	if u == nil {
+	u, adm := a.areaActor(w, r)
+	if u == nil && adm == nil {
 		return
 	}
-	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	c, err := a.store.CommentByID(id)
-	if err != nil || !a.canModerateArea(u, c, adminArea) {
+	var post *model.Post
+	if err == nil {
+		post, err = a.store.PostByID(c.PostID)
+	}
+	if err != nil || !canModerateComment(adm, u, post) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -261,14 +249,17 @@ func (a *App) adminCommentStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminCommentDelete(w http.ResponseWriter, r *http.Request) {
-	u := a.areaUser(w, r)
-	if u == nil {
+	u, adm := a.areaActor(w, r)
+	if u == nil && adm == nil {
 		return
 	}
-	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	c, err := a.store.CommentByID(id)
-	if err != nil || !a.canModerateArea(u, c, adminArea) {
+	var post *model.Post
+	if err == nil {
+		post, err = a.store.PostByID(c.PostID)
+	}
+	if err != nil || !canModerateComment(adm, u, post) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -280,14 +271,17 @@ func (a *App) adminCommentDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
-	u := a.areaUser(w, r)
-	if u == nil {
+	u, adm := a.areaActor(w, r)
+	if u == nil && adm == nil {
 		return
 	}
-	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	parent, err := a.store.CommentByID(id)
-	if err != nil || !a.canModerateArea(u, parent, adminArea) {
+	var post *model.Post
+	if err == nil {
+		post, err = a.store.PostByID(parent.PostID)
+	}
+	if err != nil || !canModerateComment(adm, u, post) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -296,13 +290,21 @@ func (a *App) adminCommentReply(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/comments?err=error.required")
 		return
 	}
-	post, _ := a.store.PostByID(parent.PostID)
+	authorName, authorEmail := "", ""
+	var userID int64
+	if adm != nil {
+		authorName = adm.Username
+	} else {
+		userID = u.ID
+		authorName = commentAuthorName(u)
+		authorEmail = u.Email
+	}
 	c := &model.Comment{
 		PostID:      parent.PostID,
 		ParentID:    parent.ID,
-		UserID:      u.ID,
-		AuthorName:  commentAuthorName(u),
-		AuthorEmail: u.Email,
+		UserID:      userID,
+		AuthorName:  authorName,
+		AuthorEmail: authorEmail,
 		Content:     a.md.RenderComment(content),
 		Status:      "approved",
 	}

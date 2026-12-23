@@ -62,10 +62,7 @@ func (a *App) apiPosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := r.URL.Query().Get("status")
-	authorID := int64(0)
-	if !u.IsAdmin() {
-		authorID = u.ID
-	}
+	authorID := u.ID
 	page := pageParam(r)
 	posts, err := a.store.ListPosts(0, status, authorID, (page-1)*20, 20)
 	if err != nil {
@@ -313,7 +310,7 @@ func (a *App) apiCollection(w http.ResponseWriter, r *http.Request) {
 	alias := r.PathValue("alias")
 	if wantsActivityJSON(r) {
 		r.SetPathValue("blog", alias)
-		a.actor(w, r)
+		a.areaActor(w, r)
 		return
 	}
 	b, err := a.store.BlogByAlias(alias)

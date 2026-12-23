@@ -165,7 +165,7 @@ func (a *App) legacyPostRedirect(w http.ResponseWriter, r *http.Request, slug st
 	}
 	if post.Status != "published" {
 		u := currentUser(r)
-		if u == nil || !(u.IsAdmin() || u.ID == post.AuthorID) {
+		if u == nil || u.ID != post.AuthorID {
 			a.renderError(w, r, 404, "error.not_found")
 			return
 		}
@@ -223,7 +223,7 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 		Pagination:     paginate(r, total, postsPerPage, page),
 		Followers:      followers,
 		Handle:         "@" + blog.Username + "@" + a.host,
-		IsOwner:        u != nil && (u.IsAdmin() || u.ID == blog.ID),
+		IsOwner:        u != nil && u.ID == blog.ID,
 		IsFollowing:    isFollowing,
 		StructuredData: a.blogStructuredData(blog, posts),
 	})
@@ -305,7 +305,7 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		return
 	}
 	u := currentUser(r)
-	isOwner := u != nil && (u.IsAdmin() || u.ID == post.AuthorID)
+	isOwner := u != nil && u.ID == post.AuthorID
 	if post.Status != "published" && !isOwner {
 		a.renderError(w, r, 404, "error.not_found")
 		return

@@ -7,6 +7,63 @@ import (
 	"strings"
 )
 
+// migrateAdmins moves legacy role=admin accounts into the separate admins
+// account system. Their API tokens move to admin_tokens as well; the old
+// site user row stays as an ordinary site account (role=author).
+func migrateAdmins(database *sql.DB) (bool, error) {
+	rows, err := database.Query(`SELECT id, username, password_hash, created_at, updated_at, last_login_at FROM users WHERE role='admin'`)
+	if err != nil {
+		return false, err
+	}
+	type legacyAdmin struct {
+		id                   int64
+		username, hash       string
+		createdAt, updatedAt string
+		lastLoginAt          string
+	}
+	var legacy []legacyAdmin
+	for rows.Next() {
+		var a legacyAdmin
+		if err := rows.Scan(&a.id, &a.username, &a.hash, &a.createdAt, &a.updatedAt, &a.lastLoginAt); err != nil {
+			rows.Close()
+			return false, err
+		}
+		legacy = append(legacy, a)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	if len(legacy) == 0 {
+		return false, nil
+	}
+	tx, err := database.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	for _, a := range legacy {
+		if _, err := tx.Exec(`INSERT INTO admins(username,password_hash,created_at,updated_at,last_login_at)
+			VALUES(?,?,?,?,?)
+			ON CONFLICT(username) DO NOTHING`, a.username, a.hash, a.createdAt, a.updatedAt, a.lastLoginAt); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO admin_tokens(token_hash,admin_id,name,created_at,last_used_at,token_value)
+			SELECT t.token_hash,a.id,t.name,t.created_at,t.last_used_at,t.token_value
+			FROM api_tokens t JOIN admins a ON a.username=? WHERE t.user_id=?`, a.username, a.id); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`DELETE FROM api_tokens WHERE user_id=?`, a.id); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE users SET role='author' WHERE role='admin'`); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // legacySchema reports whether this database still uses the old separate
 // users + blogs layout.
 func legacySchema(database *sql.DB) (bool, error) {

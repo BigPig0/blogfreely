@@ -19,7 +19,7 @@ var schema string
 
 // SchemaVersion is the current on-disk schema version. Snapshots created by a
 // different version are rejected before they replace a live database.
-const SchemaVersion = "2"
+const SchemaVersion = "3"
 
 // Open creates the database file if needed, enables WAL and applies the
 // schema. The path may be relative.
@@ -64,6 +64,10 @@ func Open(path string) (*sql.DB, error) {
 			database.Close()
 			return nil, fmt.Errorf("rebuild search: %w", err)
 		}
+	}
+	if _, err := migrateAdmins(database); err != nil {
+		database.Close()
+		return nil, fmt.Errorf("migrate admins: %w", err)
 	}
 	if _, err := database.Exec(`INSERT INTO schema_meta(key, value) VALUES('version',?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, SchemaVersion); err != nil {
@@ -241,6 +245,7 @@ func Verify(path string) error {
 
 	for _, table := range []string{
 		"schema_meta", "users", "posts", "comments", "settings", "media", "follows",
+		"admins", "admin_sessions", "admin_tokens",
 	} {
 		var n int
 		if err := database.QueryRow(`SELECT count(*) FROM sqlite_master

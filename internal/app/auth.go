@@ -40,41 +40,37 @@ func (a *App) createSession(w http.ResponseWriter, r *http.Request, user *model.
 }
 
 func (a *App) setupPage(w http.ResponseWriter, r *http.Request) {
-	n, err := a.store.CountUsers()
+	n, err := a.store.CountAdmins()
 	if err != nil {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}
 	if n > 0 {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 		return
 	}
 	a.render(w, r, 200, "setup", &Page{Title: a.i18n.T(currentLang(r), "setup.title")})
 }
 
 func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
-	n, err := a.store.CountUsers()
+	n, err := a.store.CountAdmins()
 	if err != nil || n > 0 {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 		return
 	}
 	siteName := strings.TrimSpace(r.FormValue("site_name"))
 	username := strings.TrimSpace(r.FormValue("username"))
-	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
 	password := r.FormValue("password")
-	form := map[string]string{"site_name": siteName, "username": username, "email": email}
+	form := map[string]string{"site_name": siteName, "username": username}
 	fail := func(key string) {
 		a.render(w, r, 400, "setup", &Page{Title: a.i18n.T(currentLang(r), "setup.title"), Form: form,
 			Errors: []string{a.i18n.T(currentLang(r), key)}})
 	}
 	switch {
-	case siteName == "" || username == "" || email == "" || password == "":
+	case siteName == "" || username == "" || password == "":
 		fail("error.required")
 		return
-	case !aliasAvailable(username):
-		fail("error.bad_request")
-		return
-	case !validEmail(email):
+	case !validUsername(username):
 		fail("error.bad_request")
 		return
 	case len(password) < 8:
@@ -86,17 +82,14 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 		fail("error.server")
 		return
 	}
-	user := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: siteName,
-		Role: "admin", Status: "active", Language: a.defaultLang(), EmailVerified: true}
-	id, err := a.store.CreateUser(user)
-	if err != nil {
-		a.log.Error("setup create user", "err", err)
+	admin := &model.Admin{Username: username, PasswordHash: hash}
+	if _, err := a.store.CreateAdmin(admin); err != nil {
+		a.log.Error("setup create admin", "err", err)
 		fail("error.server")
 		return
 	}
-	user.ID = id
 	_ = a.store.SetSetting("site_name", siteName)
-	if err := a.createSession(w, r, user); err != nil {
+	if err := a.createAdminSession(w, r, admin); err != nil {
 		a.renderError(w, r, 500, "error.server")
 		return
 	}

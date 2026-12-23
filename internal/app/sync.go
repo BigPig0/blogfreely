@@ -107,13 +107,13 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/backup?err=admin.sync_missing_target", http.StatusSeeOther)
 		return
 	}
-	var keep *model.Session
+	var keep *model.AdminSession
 	var keepUsername string
-	if sess := currentSession(r); sess != nil && sess.TokenHash != "" {
-		if s, ok := a.captureSession(sess.TokenHash); ok {
+	if sess := currentAdminSession(r); sess != nil && sess.TokenHash != "" {
+		if s, ok := a.captureAdminSession(sess.TokenHash); ok {
 			keep = &s
-			_ = a.store.DB().QueryRow(`SELECT username FROM users WHERE id = ?`,
-				s.UserID).Scan(&keepUsername)
+			_ = a.store.DB().QueryRow(`SELECT username FROM admins WHERE id = ?`,
+				s.AdminID).Scan(&keepUsername)
 		}
 	}
 	if !a.startPullJob(keep, keepUsername) {
@@ -126,7 +126,7 @@ func (a *App) adminSyncPull(w http.ResponseWriter, r *http.Request) {
 // startPullJob launches the pull job: fetch the remote snapshot and media
 // and swap them into the local data directory in process. keep, when set,
 // is the admin session to write into the applied snapshot.
-func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
+func (a *App) startPullJob(keep *model.AdminSession, keepUsername string) bool {
 	return a.startSyncJob("pull", func(ctx context.Context) {
 		url, token := a.syncRemote()
 		o := remotepull.Options{
@@ -148,14 +148,13 @@ func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
 			a.finishSyncJob(true, msg, "")
 			return
 		}
-		// The applied snapshot replaces the sessions table, which would
-		// log the operator out. Write the current session into the staged
-		// snapshot (mapped to the same username) before the swap, so the
-		// browser session survives it.
+		// The applied snapshot replaces the admin_sessions table, which would
+		// log the operator out. Write the current admin session into the
+		// staged snapshot (mapped by admin username) before the swap.
 		if keep != nil {
 			staged := filepath.Join(filepath.Dir(a.cfg.DBPath), "pull-snapshot.part")
-			if err := insertSessionIntoSnapshot(staged, *keep, keepUsername); err != nil {
-				a.log.Warn("could not carry session into snapshot", "err", err)
+			if err := insertAdminSessionIntoSnapshot(staged, *keep, keepUsername); err != nil {
+				a.log.Warn("could not carry admin session into snapshot", "err", err)
 			}
 		}
 		if err := a.hotSwapSnapshot(o, sha); err != nil {
@@ -176,15 +175,15 @@ func (a *App) startPullJob(keep *model.Session, keepUsername string) bool {
 // token or for the remote sync key stored in the settings (the backup key),
 // so scheduled tasks work on a fresh replica before any local token exists.
 func (a *App) authorizedSyncTrigger(r *http.Request) bool {
-	if u := a.apiUser(r); u != nil && u.IsAdmin() {
+	token := bearerToken(r)
+	if token == "" {
+		return false
+	}
+	if adm, err := a.store.AdminByAPIToken(security.TokenHash(token)); err == nil && adm != nil {
 		return true
 	}
 	key := a.readSyncConfig().RemoteToken
-	if key == "" {
-		return false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	return token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(key)) == 1
+	return key != "" && subtle.ConstantTimeCompare([]byte(token), []byte(key)) == 1
 }
 
 func (a *App) apiSyncPull(w http.ResponseWriter, r *http.Request) {
@@ -211,34 +210,35 @@ func (a *App) apiSyncStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"job": job})
 }
 
-// captureSession loads a full session row so it can survive a snapshot
-// swap.
-func (a *App) captureSession(tokenHash string) (model.Session, bool) {
-	var s model.Session
-	err := a.store.DB().QueryRow(`SELECT token_hash, user_id, csrf_token, ip, user_agent, created_at, expires_at
-		FROM sessions WHERE token_hash = ?`, tokenHash).Scan(
-		&s.TokenHash, &s.UserID, &s.CSRFToken, &s.IP, &s.UserAgent, &s.CreatedAt, &s.ExpiresAt)
+// captureAdminSession loads a full back-office session row so it can survive
+// a snapshot swap.
+func (a *App) captureAdminSession(tokenHash string) (model.AdminSession, bool) {
+	var s model.AdminSession
+	err := a.store.DB().QueryRow(`SELECT token_hash, admin_id, csrf_token, ip, user_agent, created_at, expires_at
+		FROM admin_sessions WHERE token_hash = ?`, tokenHash).Scan(
+		&s.TokenHash, &s.AdminID, &s.CSRFToken, &s.IP, &s.UserAgent, &s.CreatedAt, &s.ExpiresAt)
 	return s, err == nil
 }
 
-// insertSessionIntoSnapshot writes a session row into the staged snapshot,
-// mapping it to the same username in the snapshot's users table so the
-// operator stays signed in across the swap.
-func insertSessionIntoSnapshot(snapshotPath string, s model.Session, username string) error {
+// insertAdminSessionIntoSnapshot writes an admin session into the staged
+// snapshot, mapped to the same administrator username.
+func insertAdminSessionIntoSnapshot(snapshotPath string, s model.AdminSession, username string) error {
 	database, err := db.Open(snapshotPath) // idempotent migrations
 	if err != nil {
 		return err
 	}
 	defer database.Close()
-	_, err = database.Exec(`INSERT INTO sessions
-		(token_hash, user_id, csrf_token, ip, user_agent, created_at, expires_at)
-		SELECT ?, u.id, ?, ?, ?, ?, ? FROM users u WHERE u.username = ?
-		ON CONFLICT(token_hash) DO UPDATE SET user_id=excluded.user_id,
+	_, err = database.Exec(`INSERT INTO admin_sessions
+		(token_hash, admin_id, csrf_token, ip, user_agent, created_at, expires_at)
+		SELECT ?, a.id, ?, ?, ?, ?, ? FROM admins a WHERE a.username = ?
+		ON CONFLICT(token_hash) DO UPDATE SET admin_id=excluded.admin_id,
 		csrf_token=excluded.csrf_token, ip=excluded.ip, user_agent=excluded.user_agent,
 		created_at=excluded.created_at, expires_at=excluded.expires_at`,
 		s.TokenHash, s.CSRFToken, s.IP, s.UserAgent, s.CreatedAt, s.ExpiresAt, username)
 	return err
-} // hotSwapSnapshot swaps the staged snapshot into the live database without
+}
+
+// hotSwapSnapshot swaps the staged snapshot into the live database without
 // stopping the server: close the handle (checkpoints and removes the WAL),
 // replace the file, reopen. Requests racing the swap see a transient
 // failure; run it in a quiet window.

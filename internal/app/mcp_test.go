@@ -133,7 +133,7 @@ func TestMCPProtocolAndTools(t *testing.T) {
 	}
 	for _, want := range []string{
 		"list_blogs", "list_posts", "get_post", "create_post", "update_post",
-		"delete_post", "create_comment", "list_comments", "create_user",
+		"delete_post", "create_comment", "list_comments",
 	} {
 		if !names[want] {
 			t.Fatalf("tools/list missing %s: %v", want, names)
@@ -288,8 +288,15 @@ func TestMCPMemberPermissions(t *testing.T) {
 
 func TestMCPCreateUserAdminOnly(t *testing.T) {
 	site := newTestSite(t)
-	admin := site.bootstrap(t)
-	adminToken := apiTokenFor(t, site, admin.ID, "admin-create-user")
+	site.bootstrap(t)
+	admin, err := site.store.AdminByUsername(testAdminUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminToken := "admin-mcp-token"
+	if err := site.store.CreateAdminToken(admin.ID, "admin-agent", security.TokenHash(adminToken), adminToken); err != nil {
+		t.Fatal(err)
+	}
 	member := site.createMember(t, "writer", "writer-password")
 	memberToken := apiTokenFor(t, site, member.ID, "member-create-user")
 

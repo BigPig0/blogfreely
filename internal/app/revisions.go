@@ -9,18 +9,17 @@ import (
 
 // adminPostRevisions shows a post's edit history.
 func (a *App) adminPostRevisions(w http.ResponseWriter, r *http.Request) {
-	u := a.areaUser(w, r)
-	if u == nil {
+	u, adm := a.areaActor(w, r)
+	if u == nil && adm == nil {
 		return
 	}
-	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	p, err := a.store.PostByID(id)
 	if err != nil {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !a.canEditPostArea(u, p, adminArea) {
+	if !canModeratePost(adm, u, p) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -32,7 +31,6 @@ func (a *App) adminPostRevisions(w http.ResponseWriter, r *http.Request) {
 	}
 	a.render(w, r, 200, "admin_revisions", &Page{
 		Title:     a.i18n.T(currentLang(r), "admin.revisions"),
-		User:      u,
 		Post:      p,
 		Revisions: revisions,
 	})
@@ -41,11 +39,10 @@ func (a *App) adminPostRevisions(w http.ResponseWriter, r *http.Request) {
 // adminPostRevisionRestore writes an old revision back to the post. The
 // current content is saved first, so a restore can itself be undone.
 func (a *App) adminPostRevisionRestore(w http.ResponseWriter, r *http.Request) {
-	u := a.areaUser(w, r)
-	if u == nil {
+	u, adm := a.areaActor(w, r)
+	if u == nil && adm == nil {
 		return
 	}
-	adminArea := isAdminArea(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	revisionID, _ := strconv.ParseInt(r.PathValue("revision"), 10, 64)
 	p, err := a.store.PostByID(id)
@@ -53,7 +50,7 @@ func (a *App) adminPostRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if !a.canEditPostArea(u, p, adminArea) {
+	if !canModeratePost(adm, u, p) {
 		a.renderError(w, r, 403, "error.forbidden")
 		return
 	}
@@ -62,8 +59,12 @@ func (a *App) adminPostRevisionRestore(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
+	var revAuthor int64
+	if u != nil {
+		revAuthor = u.ID
+	}
 	if err := a.store.SaveRevision(&model.PostRevision{
-		PostID: p.ID, AuthorID: u.ID, Title: p.Title, Summary: p.Summary,
+		PostID: p.ID, AuthorID: revAuthor, Title: p.Title, Summary: p.Summary,
 		ContentMD: p.ContentMD, ContentHTML: p.ContentHTML, ContentText: p.ContentText,
 	}); err != nil {
 		a.log.Warn("save post revision before restore", "post", p.ID, "err", err)

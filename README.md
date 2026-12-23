@@ -20,6 +20,7 @@
 * 分享与 SEO：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org `BlogPosting` + `BreadcrumbList` JSON-LD，首页 `WebSite` + `SearchAction`，博客页 `Blog` + `ItemList`，并带 `og:image`、语言、标签关键词、字数与相关文章/上一篇下一篇内链（CSP 内容哈希放行）；搜索页 `noindex,follow`，文章页 `max-image-preview:large`
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
+* 账号体系：站点账号（`users`，邮箱注册/登录，每个账号一个主页）与管理后台账号（`admins`，仅用户名 + 密码、无邮箱）完全分开；独立登录页 `/admin/login`、独立会话 Cookie 与 CSRF，互不通用。管理页面使用独立后台外壳，不渲染站点页头/页脚；站点任意页面不保留通往 `/admin` 的链接，必须手动输入后台地址。
 * 页面：站点名称、简介与 Logo 可在后台「设置」中配置（默认站点名 Blogfreely，Logo 留空显示站点名首字）；博客页与文章页页脚展示当前博客的名称与摘要，首页与跨博客页面展示站点信息；博客自己的文章列表不重复显示博客名/作者角标（跨博客列表与文章页保留）
 * 输出：站点/博客 RSS（`feed.xml`、`rss.xml`，含全文、语言、Logo 与 `dc:creator`）、`sitemap.xml`（含图片、精确 `lastmod`、标签页）、`robots.txt`（显式放行搜索与 AI 爬虫、屏蔽后台/搜索页）、`llms.txt`（站点/博客/近期文章与接口摘要）；文章发布、更新、删除时通过 IndexNow（Bing 等）主动推送，未发布/删除同步通知；IndexNow key 持久化于站点设置 `/indexnow_key`
 * API：`/api/v1` 文章与集合接口，`Authorization: Bearer <API Token>` 鉴权
@@ -82,9 +83,8 @@ Makefile 固定 `GOMAXPROCS=1 go build -p 1` 串行编译；构建产物不落�
 ## 快速开始
 
 ```bash
-# 初始化站点与管理员（密码至少 8 位）
-./blogfreely init -site 我的博客 -username admin \
-      -email admin@example.com -password change-me
+# 初始化站点与管理员（管理员账号只有用户名 + 密码，无邮箱；密码至少 8 位）
+./blogfreely init -site 我的博客 -username admin -password change-me
 
 # 启动服务（默认监听 127.0.0.1:8080）
 ./blogfreely serve -config blogfreely.json
@@ -253,7 +253,7 @@ WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_
 工具：`list_blogs`、`list_posts`、`get_post`、`create_post`（Markdown，默认发布，
 可传 `status: "draft"`）、`update_post`、`delete_post`、`create_comment`
 （`blog` + `slug` + `content`，可带 `parent_id` 回复；评论作者为账号昵称）、`list_comments`。
-管理员令牌额外可见并调用 `create_user`（创建普通作者账号/主页：用户名、邮箱、密码、显示昵称（即主页名）、简介、语言）；普通用户的 `tools/list` 不返回该工具，直接调用也会被拒绝。`list_blogs` 只返回当前账号自己的主页。
+管理后台账号的独立 API 令牌只能调用管理员工具 `create_user`（在「管理员账号」页创建/管理；创建站点普通账号/主页：用户名、邮箱、密码、显示昵称（即主页名）、简介、语言），不能发布文章或评论；普通站点账号的 `tools/list` 只包含站点工具，不返回 `create_user`。`list_blogs` 只返回当前站点账号自己的主页。
 
 Agent 配置示例（支持 HTTP MCP 的客户端）：
 

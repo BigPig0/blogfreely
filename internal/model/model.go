@@ -43,7 +43,32 @@ type User struct {
 	Followers int
 }
 
-func (u *User) IsAdmin() bool { return u != nil && u.Role == "admin" }
+// Admin is a back-office account. Administrators are completely separate
+// from site users: no email address, separate login page/session and no
+// public profile.
+type Admin struct {
+	ID           int64
+	Username     string
+	PasswordHash string
+	CreatedAt    string
+	UpdatedAt    string
+	LastLoginAt  string
+}
+
+// AdminSession is a signed-in administrator session (separate cookie/table
+// from site user sessions).
+type AdminSession struct {
+	TokenHash string
+	AdminID   int64
+	CSRFToken string
+	IP        string
+	UserAgent string
+	CreatedAt string
+	ExpiresAt string
+}
+
+// Administrator privileges live only in the separate model.Admin account
+// system, never on site users.
 func (u *User) Name() string {
 	if u == nil {
 		return ""

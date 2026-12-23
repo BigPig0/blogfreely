@@ -24,6 +24,8 @@ const (
 	ctxCSRF
 	ctxNonce
 	ctxCacheInvalidation
+	ctxAdmin
+	ctxAdminSession
 )
 
 func currentUser(r *http.Request) *model.User {
@@ -33,6 +35,16 @@ func currentUser(r *http.Request) *model.User {
 
 func currentSession(r *http.Request) *model.Session {
 	s, _ := r.Context().Value(ctxSession).(*model.Session)
+	return s
+}
+
+func currentAdmin(r *http.Request) *model.Admin {
+	a, _ := r.Context().Value(ctxAdmin).(*model.Admin)
+	return a
+}
+
+func currentAdminSession(r *http.Request) *model.AdminSession {
+	s, _ := r.Context().Value(ctxAdminSession).(*model.AdminSession)
 	return s
 }
 
@@ -148,6 +160,30 @@ func (a *App) sessionMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// adminSessionMiddleware loads the separate back-office session cookie. It
+// never accepts a site user session and vice versa.
+func (a *App) adminSessionMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(adminSessionCookie)
+		if err != nil || c.Value == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sess, admin, err := a.store.AdminSessionWithAdmin(security.TokenHash(c.Value))
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				a.log.Warn("admin session lookup", "err", err)
+			}
+			a.clearCookie(w, adminSessionCookie)
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxAdmin, admin)
+		ctx = context.WithValue(ctx, ctxAdminSession, sess)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 func (a *App) langMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lang := ""
@@ -176,7 +212,7 @@ func (a *App) langMiddleware(next http.Handler) http.Handler {
 				lang = i18n.Normalize(c.Value)
 			}
 		}
-		if lang == "" {
+		if lang == "" && !isAdminPath(r.URL.Path) {
 			if u := currentUser(r); u != nil && u.Language != "" {
 				lang = i18n.Normalize(u.Language)
 			}
@@ -192,7 +228,18 @@ func (a *App) langMiddleware(next http.Handler) http.Handler {
 func (a *App) csrfMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := ""
-		if sess := currentSession(r); sess != nil {
+		if isAdminPath(r.URL.Path) {
+			// Back-office CSRF is bound only to an admin session (or, on the
+			// admin login page, to the signed csrf cookie); a site session is
+			// never consulted here.
+			if currentAdminSession(r) != nil {
+				token = currentAdminSession(r).CSRFToken
+			} else if c, err := r.Cookie(csrfCookie); err == nil {
+				if v, ok := a.verifyCSRF(c.Value); ok {
+					token = v
+				}
+			}
+		} else if sess := currentSession(r); sess != nil {
 			token = sess.CSRFToken
 		} else if c, err := r.Cookie(csrfCookie); err == nil {
 			if v, ok := a.verifyCSRF(c.Value); ok {
@@ -343,21 +390,18 @@ func (a *App) requireUser(w http.ResponseWriter, r *http.Request) *model.User {
 	return u
 }
 
-func (a *App) requireAdmin(w http.ResponseWriter, r *http.Request) *model.User {
-	u := a.requireUser(w, r)
-	if u == nil {
+func (a *App) requireAdmin(w http.ResponseWriter, r *http.Request) *model.Admin {
+	admin := currentAdmin(r)
+	if admin == nil {
+		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 		return nil
 	}
-	if !u.IsAdmin() {
-		a.renderError(w, r, http.StatusForbidden, "error.forbidden")
-		return nil
-	}
-	return u
+	return admin
 }
 
-// adminGate keeps the site administration area (/admin) out of reach for
-// ordinary accounts. Signed-out visitors still go through requireUser so they
-// are sent to the login page with the right return URL.
+// adminGate keeps the back-office area (/admin) separated from site
+// sessions: only an administrator session may enter, except the admin login
+// page itself. There is no link to /admin anywhere on the public site.
 func (a *App) adminGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isAdminPath(r.URL.Path) {
@@ -367,8 +411,12 @@ func (a *App) adminGate(next http.Handler) http.Handler {
 		// Admin pages and their polling endpoints must never be served from
 		// the browser cache: stale forms caused wrong POST targets before.
 		w.Header().Set("Cache-Control", "no-store")
-		if u := currentUser(r); u != nil && !u.IsAdmin() {
-			http.Redirect(w, r, "/me/posts", http.StatusSeeOther)
+		if r.URL.Path == "/admin/login" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if currentAdmin(r) == nil {
+			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -390,12 +438,9 @@ func areaBase(r *http.Request) string {
 	return "/me"
 }
 
-// areaUser authorizes shared handlers according to the area they were mounted
-// under: /admin requires an administrator, /me requires any signed-in member.
+// areaUser requires a site member. The /admin area uses currentAdmin and
+// never shares site user authentication.
 func (a *App) areaUser(w http.ResponseWriter, r *http.Request) *model.User {
-	if isAdminArea(r) {
-		return a.requireAdmin(w, r)
-	}
 	return a.requireUser(w, r)
 }
 
@@ -404,9 +449,6 @@ func areaRedirect(w http.ResponseWriter, r *http.Request, path string) {
 }
 
 func homeFor(u *model.User) string {
-	if u != nil && u.IsAdmin() {
-		return "/admin"
-	}
 	return "/me/posts"
 }
 
@@ -437,13 +479,10 @@ func (a *App) apiUser(r *http.Request) *model.User {
 
 func (a *App) ownedBlog(user *model.User, alias string) (*model.Blog, bool) {
 	b, err := a.store.BlogByAlias(alias)
-	if err != nil {
+	if err != nil || b.ID != user.ID {
 		return nil, false
 	}
-	if user.IsAdmin() || b.ID == user.ID {
-		return b, true
-	}
-	return b, false
+	return b, true
 }
 
 func urlQuery(s string) string {

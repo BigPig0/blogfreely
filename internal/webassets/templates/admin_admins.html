@@ -1,0 +1,75 @@
+{{define "admin_admins"}}{{template "head" .}}
+{{template "adminbar" .}}
+<div class="admin-head"><h1>{{t "admin.admins"}}</h1></div>
+{{template "flash" .}}
+<section class="panel">
+  <h2>{{t "admin.create_admin"}}</h2>
+  <p class="muted small">{{t "admin.login_hint"}}</p>
+  <form method="post" action="/admin/admins" class="form-grid" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>{{t "common.username"}}<input type="text" name="username" pattern="[A-Za-z0-9_-]{2,32}" required data-no-autofill></label>
+    <label>{{t "common.password"}}<input type="password" name="password" minlength="8" required autocomplete="new-password"></label>
+    <div class="form-row align-end"><button class="btn" type="submit">{{t "common.create"}}</button></div>
+  </form>
+</section>
+<section class="panel">
+  <table class="table">
+    <thead><tr><th>{{t "common.username"}}</th><th>{{t "common.date"}}</th><th>{{t "admin.last_login"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .Admins}}
+      <tr>
+        <td><strong>{{.Username}}</strong></td>
+        <td>{{date .CreatedAt}}</td>
+        <td>{{if .LastLoginAt}}{{datetime .LastLoginAt}}{{else}}—{{end}}</td>
+        <td>
+          <details class="reply-box">
+            <summary>{{t "admin.reset_password"}}</summary>
+            <form method="post" action="/admin/admins/{{.ID}}" class="inline-form">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="password" name="password" minlength="8" required placeholder="{{t "common.password"}}">
+              <button class="btn btn-sm" type="submit">{{t "common.save"}}</button>
+            </form>
+          </details>
+          {{if ne .ID $.Admin.ID}}
+          <form method="post" action="/admin/admins/{{.ID}}/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+<section class="panel">
+  <h2>{{t "admin.admin_tokens"}}</h2>
+  <p class="muted small">{{t "admin.admin_tokens_hint"}}</p>
+  <form method="post" action="/admin/admins/tokens" class="inline-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="text" name="name" placeholder="{{t "auth.api_token_name"}}" required maxlength="60">
+    <button class="btn btn-sm" type="submit">{{t "common.create"}}</button>
+  </form>
+  <table class="table">
+    <thead><tr><th>{{t "auth.api_token_name"}}</th><th>{{t "auth.api_token_value"}}</th><th>{{t "common.date"}}</th><th>{{t "common.actions"}}</th></tr></thead>
+    <tbody>
+    {{range .AdminTokens}}
+      <tr>
+        <td>{{.name}}</td>
+        <td><code class="token-value">{{.token}}</code> <button class="linklike copy-btn" type="button" data-copy="{{.token}}" aria-label="{{t "auth.copy_token"}}">📋</button></td>
+        <td>{{date .created}}</td>
+        <td>
+          <form method="post" action="/admin/admins/tokens/delete" class="inline-form" data-confirm="{{t "common.confirm_delete"}}">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="name" value="{{.name}}">
+            <button class="linklike danger" type="submit">{{t "common.delete"}}</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    {{if not .AdminTokens}}<tr><td colspan="4" class="muted">{{t "common.none"}}</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+{{template "adminbarend" .}}
+{{template "footer" .}}{{end}}

@@ -277,6 +277,14 @@ func TestOpenMergesLegacyUsersAndBlogs(t *testing.T) {
 	if err := database.QueryRow(`SELECT COUNT(*) FROM posts_fts WHERE posts_fts MATCH 'searchable'`).Scan(&found); err != nil || found != 1 {
 		t.Fatalf("fts after merge = %d, %v", found, err)
 	}
+	var adminHash string
+	if err := database.QueryRow(`SELECT password_hash FROM admins WHERE username='root'`).Scan(&adminHash); err != nil || adminHash != "h" {
+		t.Fatalf("legacy admin not migrated to separate admins table: %q, %v", adminHash, err)
+	}
+	var roles int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM users WHERE role='admin'`).Scan(&roles); err != nil || roles != 0 {
+		t.Fatalf("site users still hold admin role: %d, %v", roles, err)
+	}
 	if err := Verify(path); err != nil {
 		t.Fatalf("verify migrated db: %v", err)
 	}

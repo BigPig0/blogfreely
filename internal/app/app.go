@@ -33,9 +33,10 @@ import (
 )
 
 const (
-	sessionCookie = "bf_session"
-	csrfCookie    = "bf_csrf"
-	langCookie    = "bf_lang"
+	sessionCookie      = "bf_session"
+	adminSessionCookie = "bf_admin_session"
+	csrfCookie         = "bf_csrf"
+	langCookie         = "bf_lang"
 )
 
 // App is the HTTP application. It is safe for concurrent use.
@@ -139,6 +140,7 @@ func (a *App) Handler() http.Handler {
 	h = a.adminGate(h)
 	h = a.langMiddleware(h)
 	h = a.sessionMiddleware(h)
+	h = a.adminSessionMiddleware(h)
 	h = a.securityHeaders(h)
 	h = a.recoverer(h)
 	return h
@@ -191,7 +193,16 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /subscribe/confirm", a.subscribeConfirm)
 	mux.HandleFunc("GET /unsubscribe", a.unsubscribe)
 
-	// Admin.
+	// Admin (separate account system, separate session and pages).
+	mux.HandleFunc("GET /admin/login", a.adminLoginPage)
+	mux.HandleFunc("POST /admin/login", a.adminLoginPost)
+	mux.HandleFunc("POST /admin/logout", a.adminLogout)
+	mux.HandleFunc("GET /admin/admins", a.adminAdmins)
+	mux.HandleFunc("POST /admin/admins", a.adminAdminsCreate)
+	mux.HandleFunc("POST /admin/admins/{id}", a.adminAdminsUpdate)
+	mux.HandleFunc("POST /admin/admins/{id}/delete", a.adminAdminsDelete)
+	mux.HandleFunc("POST /admin/admins/tokens", a.adminAdminTokenCreate)
+	mux.HandleFunc("POST /admin/admins/tokens/delete", a.adminAdminTokenDelete)
 	mux.HandleFunc("GET /admin", a.adminDashboard)
 	mux.HandleFunc("GET /admin/posts", a.adminPosts)
 	mux.HandleFunc("GET /admin/posts/{id}/edit", a.adminPostEdit)
@@ -547,6 +558,7 @@ func (a *App) cleanupLoop() {
 
 func (a *App) runDatabaseMaintenance() {
 	_ = a.store.CleanupSessions()
+	_ = a.store.CleanupAdminSessions()
 	_ = a.store.CleanupTokens()
 	if _, err := a.store.DB().Exec(`PRAGMA optimize`); err != nil {
 		a.log.Warn("sqlite optimize", "err", err)

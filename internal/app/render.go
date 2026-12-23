@@ -36,6 +36,9 @@ type Page struct {
 	Canonical       string
 	Lang            string
 	User            *model.User
+	Admin           *model.Admin
+	Admins          []*model.Admin
+	AdminTokens     []map[string]string
 	Blog            *model.Blog
 	Base            string
 	IsAdminArea     bool
@@ -257,7 +260,8 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 		p.CurrentPath = r.URL.RequestURI()
 	}
 	p.User = currentUser(r)
-	p.IsAdmin = p.User != nil && p.User.IsAdmin()
+	p.Admin = currentAdmin(r)
+	p.IsAdmin = p.Admin != nil
 	p.CSRF = csrfFrom(r)
 	p.Year = time.Now().Year()
 	p.Base = areaBase(r)

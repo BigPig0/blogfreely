@@ -31,7 +31,8 @@
 <link rel="alternate" type="application/rss+xml" title="{{if .Blog}}{{.Blog.Title}}{{else}}{{.SiteName}}{{end}}" href="{{if .Blog}}/{{.Blog.Alias}}/feed.xml{{else}}/feed.xml{{end}}">
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 </head>
-<body{{if .Blog}} class="blog-interface"{{end}}>
+<body class="{{if .IsAdminArea}}admin-interface{{else if .Blog}}blog-interface{{end}}">
+{{if not .IsAdminArea}}
 <a class="skip" href="#main">{{t "common.content"}}</a>
 <header class="site-header">
   <div class="wrap header-inner">
@@ -41,7 +42,6 @@
     <nav class="nav">
       <a href="/archive">{{t "nav.archive"}}</a>
       {{if .User}}
-        {{if .IsAdmin}}<a href="/admin">{{t "nav.admin"}}</a>{{end}}
         <a href="/me/posts">{{.User.Name}}</a>
         <form method="post" action="/logout" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -56,10 +56,19 @@
   </div>
 </header>
 {{end}}
+{{end}}
 
 {{define "flash"}}{{if .Flash}}<div class="flash flash-{{.FlashKind}}">{{.Flash}}</div>{{end}}{{end}}
 
 {{define "footer"}}
+{{if .IsAdminArea}}
+<footer class="site-footer admin-footer">
+  <div class="wrap footer-meta">
+    <span>© {{.Year}} {{.SiteName}}</span>
+    <span>Admin Console</span>
+  </div>
+</footer>
+{{else}}
 <footer class="site-footer">
   <div class="wrap footer-inner">
     <div>
@@ -83,6 +92,7 @@
     <span>Powered by Blogfreely</span>
   </div>
 </footer>
+{{end}}
 <script src="{{asset "/static/app.js"}}" defer></script>
 </body>
 </html>
@@ -109,6 +119,16 @@
   <a href="/admin/users" class="{{if hasPrefix .Path "/admin/users"}}active{{end}}">{{t "admin.users"}}</a>
   <a href="/admin/backup" class="{{if hasPrefix .Path "/admin/backup"}}active{{end}}">{{t "admin.backup"}}</a>
   <a href="/admin/settings" class="{{if hasPrefix .Path "/admin/settings"}}active{{end}}">{{t "admin.settings"}}</a>
+  <a href="/admin/admins" class="{{if hasPrefix .Path "/admin/admins"}}active{{end}}">{{t "admin.admins"}}</a>
+  {{if .Admin}}
+  <div class="admin-side-foot">
+    <span class="muted small">{{.Admin.Username}}</span>
+    <form method="post" action="/admin/logout" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="linklike">{{t "nav.logout"}}</button>
+    </form>
+  </div>
+  {{end}}
 </aside>
 <main id="main" class="admin-main">
 {{end}}

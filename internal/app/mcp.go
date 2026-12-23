@@ -88,30 +88,38 @@ func (a *App) mcpMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST /mcp"})
 }
 
-// mcpUser authenticates an MCP request with an API token only (never the
-// session cookie): the endpoint has no CSRF token, so it must not accept
-// ambient browser credentials.
-func (a *App) mcpUser(r *http.Request) *model.User {
+// bearerToken extracts the API token from an Authorization header.
+func bearerToken(r *http.Request) string {
 	h := r.Header.Get("Authorization")
-	token := ""
 	if after, ok := strings.CutPrefix(h, "Bearer "); ok {
-		token = strings.TrimSpace(after)
-	} else if after, ok := strings.CutPrefix(h, "Token "); ok {
-		token = strings.TrimSpace(after)
+		return strings.TrimSpace(after)
 	}
+	if after, ok := strings.CutPrefix(h, "Token "); ok {
+		return strings.TrimSpace(after)
+	}
+	return ""
+}
+
+// mcpAuth authenticates an MCP request from the separate account systems:
+// a site user token or a back-office administrator token.
+func (a *App) mcpAuth(r *http.Request) (*model.User, *model.Admin) {
+	token := bearerToken(r)
 	if token == "" {
-		return nil
+		return nil, nil
+	}
+	if adm, err := a.store.AdminByAPIToken(security.TokenHash(token)); err == nil && adm != nil {
+		return nil, adm
 	}
 	u, err := a.store.UserByAPIToken(security.TokenHash(token))
 	if err != nil || u == nil || u.Status != "active" {
-		return nil
+		return nil, nil
 	}
-	return u
+	return u, nil
 }
 
 func (a *App) mcpPost(w http.ResponseWriter, r *http.Request) {
-	u := a.mcpUser(r)
-	if u == nil {
+	u, adm := a.mcpAuth(r)
+	if u == nil && adm == nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="blogfreely"`)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{
 			"error": "authentication required: send an API token as Authorization: Bearer <token>"})
@@ -136,7 +144,7 @@ func (a *App) mcpPost(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		resp.Result = map[string]any{"tools": mcpTools(u)}
+		resp.Result = map[string]any{"tools": mcpTools(u, adm)}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -144,10 +152,10 @@ func (a *App) mcpPost(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil || params.Name == "" {
 			resp.Error = &mcpRPCError{Code: -32602, Message: "invalid params"}
-		} else if !mcpKnownTool(u, params.Name) {
+		} else if !mcpKnownTool(u, adm, params.Name) {
 			resp.Error = &mcpRPCError{Code: -32602, Message: "unknown tool: " + params.Name}
 		} else {
-			text, isErr := a.mcpCallTool(u, r, params.Name, params.Arguments)
+			text, isErr := a.mcpCallTool(u, adm, r, params.Name, params.Arguments)
 			if isErr {
 				resp.Result = mcpToolError(text)
 			} else {
@@ -179,7 +187,10 @@ func (a *App) mcpInitializeResult(raw json.RawMessage) map[string]any {
 	}
 }
 
-func mcpTools(u *model.User) []map[string]any {
+func mcpTools(u *model.User, adm *model.Admin) []map[string]any {
+	if adm != nil {
+		return []map[string]any{mcpCreateUserTool()}
+	}
 	tools := []map[string]any{
 		{
 			"name":        "list_blogs",
@@ -286,12 +297,15 @@ func mcpTools(u *model.User) []map[string]any {
 			},
 		},
 	}
-	if u == nil || !u.IsAdmin() {
-		return tools
-	}
-	return append(tools, map[string]any{
+	_ = u
+	return tools
+}
+
+// mcpCreateUserTool is exposed only to back-office administrator tokens.
+func mcpCreateUserTool() map[string]any {
+	return map[string]any{
 		"name":        "create_user",
-		"description": "Administrator only: create a member account. Each account is also its own profile/blog: username is the URL alias, display_name is the profile/blog name.",
+		"description": "Administrator only: create a site user account. Each account is its own profile/blog: username is the URL alias, display_name is the profile/blog name.",
 		"inputSchema": map[string]any{
 			"type":     "object",
 			"required": []string{"username", "email", "password"},
@@ -304,11 +318,11 @@ func mcpTools(u *model.User) []map[string]any {
 				"language":     map[string]any{"type": "string", "enum": []string{"zh-CN", "en"}, "description": "Profile language; defaults to the site default"},
 			},
 		},
-	})
+	}
 }
 
-func mcpKnownTool(u *model.User, name string) bool {
-	for _, t := range mcpTools(u) {
+func mcpKnownTool(u *model.User, adm *model.Admin, name string) bool {
+	for _, t := range mcpTools(u, adm) {
 		if t["name"] == name {
 			return true
 		}
@@ -316,11 +330,27 @@ func mcpKnownTool(u *model.User, name string) bool {
 	return false
 }
 
-// mcpCallTool runs one tool as user u. It returns the text result and
-// whether the call failed at the tool level.
-func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.RawMessage) (string, bool) {
+// mcpCallTool runs one tool as the authenticated site user or administrator.
+// It returns the text result and whether the call failed at the tool level.
+func (a *App) mcpCallTool(u *model.User, adm *model.Admin, r *http.Request, name string, raw json.RawMessage) (string, bool) {
+	if adm != nil {
+		if name != "create_user" {
+			return "forbidden: administrator tokens can only call create_user", true
+		}
+		if !a.limits.Allow("api-write:admin:"+strconv.FormatInt(adm.ID, 10), 60, time.Minute) {
+			return "rate limit exceeded", true
+		}
+		text, err := a.mcpCreateUser(adm, r, raw)
+		if err != nil {
+			return err.Error(), true
+		}
+		return text, false
+	}
+	if u == nil {
+		return "authentication required", true
+	}
 	switch name {
-	case "create_post", "update_post", "delete_post", "create_comment", "create_user":
+	case "create_post", "update_post", "delete_post", "create_comment":
 		if !a.limits.Allow("api-write:"+strconv.FormatInt(u.ID, 10), 60, time.Minute) {
 			return "rate limit exceeded", true
 		}
@@ -349,8 +379,6 @@ func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.
 		text, err = a.mcpCreateComment(u, r, raw)
 	case "list_comments":
 		text, err = a.mcpListComments(raw)
-	case "create_user":
-		text, err = a.mcpCreateUser(u, r, raw)
 	default:
 		return "unknown tool: " + name, true
 	}
@@ -360,8 +388,8 @@ func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.
 	return text, false
 }
 
-func (a *App) mcpCreateUser(u *model.User, r *http.Request, raw json.RawMessage) (string, error) {
-	if u == nil || !u.IsAdmin() {
+func (a *App) mcpCreateUser(adm *model.Admin, r *http.Request, raw json.RawMessage) (string, error) {
+	if adm == nil {
 		return "", fmt.Errorf("forbidden: administrator only")
 	}
 	var in struct {
@@ -750,7 +778,7 @@ func (a *App) mcpCreateComment(u *model.User, r *http.Request, raw json.RawMessa
 	if blog.CommentsModeration {
 		status = "pending"
 	}
-	if u.IsAdmin() || u.ID == post.AuthorID {
+	if u.ID == post.AuthorID {
 		status = "approved"
 	}
 	c := &model.Comment{

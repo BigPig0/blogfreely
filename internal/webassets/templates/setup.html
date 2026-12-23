@@ -13,9 +13,6 @@
       <label>{{t "setup.admin_username"}}
         <input type="text" name="username" value="{{index .Form "username"}}" pattern="[A-Za-z0-9_-]{2,32}" autocomplete="off" data-no-autofill required>
       </label>
-      <label>{{t "setup.admin_email"}}
-        <input type="email" name="email" value="{{index .Form "email"}}" autocomplete="off" data-no-autofill required>
-      </label>
       <label>{{t "setup.admin_password"}}
         <input type="password" name="password" minlength="8" autocomplete="new-password" data-no-autofill required>
       </label>

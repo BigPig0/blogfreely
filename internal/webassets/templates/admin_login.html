@@ -1,0 +1,21 @@
+{{define "admin_login"}}{{template "head" .}}
+<main id="main" class="wrap auth-wrap">
+  <div class="auth-card">
+    <p class="eyebrow">Admin Console</p>
+    <h1>{{t "admin.login_title"}}</h1>
+    <p class="muted">{{t "admin.login_hint"}}</p>
+    {{template "flash" .}}
+    {{range .Errors}}<div class="flash flash-err">{{.}}</div>{{end}}
+    <form method="post" action="/admin/login" class="stack">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>{{t "common.username"}}
+        <input type="text" name="username" value="{{index .Form "username"}}" autocomplete="username" required autofocus>
+      </label>
+      <label>{{t "common.password"}}
+        <input type="password" name="password" autocomplete="current-password" required>
+      </label>
+      <button class="btn btn-block" type="submit">{{t "auth.login"}}</button>
+    </form>
+  </div>
+</main>
+{{template "footer" .}}{{end}}

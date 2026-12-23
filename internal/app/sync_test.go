@@ -222,11 +222,13 @@ func TestBackupPullJobSwapsDatabase(t *testing.T) {
 // status endpoint reports its outcome.
 func TestAPIPullTrigger(t *testing.T) {
 	site := newTestSite(t)
-	admin := site.bootstrap(t)
+	site.bootstrap(t)
+	admin, err := site.store.AdminByUsername(testAdminUser)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const token = "synctok"
-	if _, err := site.store.DB().Exec(
-		`INSERT INTO api_tokens (token_hash, user_id, name, created_at) VALUES (?, ?, 'cron', ?)`,
-		security.TokenHash(token), admin.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if err := site.store.CreateAdminToken(admin.ID, "cron", security.TokenHash(token), token); err != nil {
 		t.Fatal(err)
 	}
 

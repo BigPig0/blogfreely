@@ -29,8 +29,7 @@ type BackupView struct {
 }
 
 func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
-	u := a.requireAdmin(w, r)
-	if u == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	ov := a.readSyncConfig()
@@ -64,7 +63,6 @@ func (a *App) adminBackup(w http.ResponseWriter, r *http.Request) {
 
 	a.render(w, r, 200, "admin_backup", &Page{
 		Title:  a.i18n.T(currentLang(r), "admin.backup"),
-		User:   u,
 		Backup: view,
 	})
 }

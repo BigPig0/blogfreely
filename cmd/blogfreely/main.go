@@ -79,7 +79,7 @@ func usage() {
 
 Usage:
   blogfreely serve   [-config blogfreely.json]
-  blogfreely init    [-config blogfreely.json] -site NAME -username USER -email EMAIL -password PASS
+  blogfreely init    [-config blogfreely.json] -site NAME -username ADMIN -password PASS
   blogfreely migrate -from writefreely|artalk -db PATH [-config blogfreely.json]
   blogfreely backup  [-config blogfreely.json]
   blogfreely restore [-config blogfreely.json] [-snapshot KEY] [-force] [-media=true]
@@ -233,7 +233,6 @@ func cmdInit(args []string) error {
 	cfgPath := configPath(fs)
 	site := fs.String("site", "", "site name")
 	username := fs.String("username", "", "admin username")
-	email := fs.String("email", "", "admin email")
 	password := fs.String("password", "", "admin password (min 8 characters)")
 	_ = fs.Parse(args)
 	cfg, err := config.Load(*cfgPath)
@@ -255,7 +254,7 @@ func cmdInit(args []string) error {
 	if strings.TrimSpace(*site) == "" {
 		*site = cfg.SiteName
 	}
-	if err := a.Bootstrap(*site, *username, *email, *password); err != nil {
+	if err := a.Bootstrap(*site, *username, *password); err != nil {
 		return err
 	}
 	fmt.Printf("created site %q with admin %q\n", *site, *username)

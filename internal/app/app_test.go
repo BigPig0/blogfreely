@@ -81,7 +81,25 @@ func newTestSite(t *testing.T) *testSite {
 
 func (s *testSite) bootstrap(t *testing.T) *model.User {
 	t.Helper()
-	if err := s.app.Bootstrap("Test Site", testAdminUser, testAdminEmail, testAdminPassword); err != nil {
+	if err := s.app.Bootstrap("Test Site", testAdminUser, testAdminPassword); err != nil {
+		t.Fatal(err)
+	}
+	// Mirror a migrated deployment: the admin account lives in admins (no
+	// email), while an ordinary site account with its own profile may share
+	// the same username.
+	hash, err := security.HashPassword(testAdminPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &model.User{
+		Username: testAdminUser, Email: testAdminEmail, PasswordHash: hash,
+		DisplayName: "Test Site", Role: "author", Status: "active",
+		Language: "zh-CN", EmailVerified: true, CreatedByAdmin: true,
+	}
+	if err := s.app.initNewUserProfile(u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.CreateUser(u); err != nil {
 		t.Fatal(err)
 	}
 	user, err := s.store.UserByUsername(testAdminUser)
@@ -163,6 +181,22 @@ func (s *testSite) csrfFrom(t *testing.T, path string) string {
 func (s *testSite) login(t *testing.T) {
 	t.Helper()
 	s.loginAs(t, testAdminUser, testAdminPassword)
+	s.adminLogin(t)
+}
+
+// adminLogin signs into the separate back-office account system. Its cookie
+// is independent from the site user session.
+func (s *testSite) adminLogin(t *testing.T) {
+	t.Helper()
+	csrf := s.csrfFrom(t, "/admin/login")
+	resp, body := s.postForm(t, "/admin/login", url.Values{
+		"csrf":     {csrf},
+		"username": {testAdminUser},
+		"password": {testAdminPassword},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("admin login status %d: %s", resp.StatusCode, body)
+	}
 }
 
 func (s *testSite) loginAs(t *testing.T, username, password string) {
@@ -262,17 +296,24 @@ func TestAnonymousAdminIsRedirectedToLogin(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/login") {
-		t.Fatalf("location = %q", loc)
+	if loc := resp.Header.Get("Location"); loc != "/admin/login" {
+		t.Fatalf("location = %q, want /admin/login", loc)
 	}
 }
 
-func TestLoginLogoutFlow(t *testing.T) {
+func TestLoginLogoutFlowAndSeparateSessions(t *testing.T) {
 	site := newTestSite(t)
 	site.bootstrap(t)
 
-	site.login(t)
+	// Site login alone never opens the back office.
+	site.loginAs(t, testAdminUser, testAdminPassword)
+	resp, _ := site.get(t, "/admin")
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/login" {
+		t.Fatalf("site session on /admin = %d %q, want 303 /admin/login", resp.StatusCode, resp.Header.Get("Location"))
+	}
 
+	// Separate admin login opens /admin without sharing the site session.
+	site.adminLogin(t)
 	resp, body := site.get(t, "/admin")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin status = %d: %s", resp.StatusCode, body)
@@ -280,15 +321,42 @@ func TestLoginLogoutFlow(t *testing.T) {
 	if !strings.Contains(body, "Test Site") {
 		t.Fatal("admin page does not show the site name")
 	}
+	if strings.Contains(body, `class="site-header"`) {
+		t.Fatal("admin page still renders the public site header")
+	}
+	// Public pages never link to the admin console.
+	for _, path := range []string{"/", "/" + testAdminUser + "/", "/login", "/archive"} {
+		_, page := site.get(t, path)
+		if strings.Contains(page, `href="/admin`) || strings.Contains(page, "管理后台") {
+			t.Fatalf("site page %s links to the admin area", path)
+		}
+	}
 
+	// Site logout does not sign out the independent admin session.
 	csrf := site.csrfFrom(t, "/me/posts")
 	resp, _ = site.postForm(t, "/logout", url.Values{"csrf": {csrf}})
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("logout status = %d", resp.StatusCode)
+		t.Fatalf("site logout status = %d", resp.StatusCode)
 	}
-	resp, _ = site.get(t, "/admin")
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("admin after logout = %d, want 303", resp.StatusCode)
+	if resp, _ = site.get(t, "/admin"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin after site logout = %d, want 200", resp.StatusCode)
+	}
+	// Admin login alone does not open the member writing area.
+	site.client.Jar, _ = cookiejar.New(nil)
+	site.adminLogin(t)
+	if resp, _ := site.get(t, "/me/posts"); resp.StatusCode != http.StatusSeeOther || strings.HasPrefix(resp.Header.Get("Location"), "/me") {
+		t.Fatalf("admin session on /me/posts = %d %q, want login redirect", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// Restore both sessions to test admin logout independently.
+	site.loginAs(t, testAdminUser, testAdminPassword)
+
+	// Admin logout ends the admin session only.
+	adminCSRF := site.csrfFrom(t, "/admin")
+	if resp, _ = site.postForm(t, "/admin/logout", url.Values{"csrf": {adminCSRF}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("admin logout = %d", resp.StatusCode)
+	}
+	if resp, _ = site.get(t, "/admin"); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/login" {
+		t.Fatalf("admin after admin logout = %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }
 
@@ -311,21 +379,27 @@ func TestSetupCreatesFirstAdmin(t *testing.T) {
 		"csrf":      {csrf},
 		"site_name": {"My Blog"},
 		"username":  {"owner"},
-		"email":     {"owner@example.com"},
 		"password":  {"password123"},
 	})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("setup status = %d: %s", resp.StatusCode, body)
 	}
-	user, err := site.store.UserByUsername("owner")
+	admin, err := site.store.AdminByUsername("owner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user.Role != "admin" {
-		t.Fatalf("role = %q", user.Role)
+	if admin.PasswordHash == "" {
+		t.Fatal("admin password hash missing")
+	}
+	// Admin accounts are not site accounts and have no email.
+	if _, err := site.store.UserByUsername("owner"); err == nil {
+		t.Fatal("setup created a site user for the admin account")
 	}
 	if got := site.store.Setting("site_name", ""); got != "My Blog" {
 		t.Fatalf("site_name = %q", got)
+	}
+	if resp, _ := site.get(t, "/admin"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("setup did not establish admin session: %d", resp.StatusCode)
 	}
 }
 
@@ -885,7 +959,7 @@ func TestMemberCannotOpenBackupStatus(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("status = %d, want a redirect", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/me/posts" {
+	if loc := resp.Header.Get("Location"); loc != "/admin/login" {
 		t.Fatalf("location = %q", loc)
 	}
 }

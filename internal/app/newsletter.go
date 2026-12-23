@@ -144,8 +144,7 @@ func hmacEqual(a, b string) bool {
 // ---------- admin ----------
 
 func (a *App) adminSubscribers(w http.ResponseWriter, r *http.Request) {
-	u := a.requireAdmin(w, r)
-	if u == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	status := r.URL.Query().Get("status")
@@ -163,7 +162,6 @@ func (a *App) adminSubscribers(w http.ResponseWriter, r *http.Request) {
 	confirmed, _ := a.store.CountSubscribers("confirmed")
 	a.render(w, r, 200, "admin_subscribers", &Page{
 		Title:       a.i18n.T(currentLang(r), "admin.subscribers"),
-		User:        u,
 		Subscribers: subs,
 		Pagination:  paginate(r, total, per, page),
 		Query:       status,
@@ -209,8 +207,7 @@ func (a *App) adminSubscriberDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletters(w http.ResponseWriter, r *http.Request) {
-	u := a.requireAdmin(w, r)
-	if u == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	page := pageParam(r)
@@ -224,7 +221,6 @@ func (a *App) adminNewsletters(w http.ResponseWriter, r *http.Request) {
 	confirmed, _ := a.store.CountSubscribers("confirmed")
 	a.render(w, r, 200, "admin_newsletters", &Page{
 		Title:       a.i18n.T(currentLang(r), "admin.newsletters"),
-		User:        u,
 		Newsletters: list,
 		Pagination:  paginate(r, total, per, page),
 		Stats:       map[string]int{"confirmed": confirmed},
@@ -232,13 +228,11 @@ func (a *App) adminNewsletters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterNew(w http.ResponseWriter, r *http.Request) {
-	u := a.requireAdmin(w, r)
-	if u == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	a.render(w, r, 200, "admin_newsletter_edit", &Page{
 		Title:      a.i18n.T(currentLang(r), "admin.new_newsletter"),
-		User:       u,
 		Newsletter: &model.Newsletter{Status: "draft"},
 	})
 }
@@ -263,8 +257,7 @@ func (a *App) adminNewsletterCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterEdit(w http.ResponseWriter, r *http.Request) {
-	u := a.requireAdmin(w, r)
-	if u == nil {
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -275,7 +268,6 @@ func (a *App) adminNewsletterEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	a.render(w, r, 200, "admin_newsletter_edit", &Page{
 		Title:      n.Subject,
-		User:       u,
 		Newsletter: n,
 	})
 }
@@ -309,12 +301,7 @@ func (a *App) adminNewsletterUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminNewsletterSend(w http.ResponseWriter, r *http.Request) {
-	u := a.requireAdmin(w, r)
-	if u == nil {
-		return
-	}
-	if !u.IsAdmin() {
-		a.renderError(w, r, 403, "error.forbidden")
+	if a.requireAdmin(w, r) == nil {
 		return
 	}
 	if !a.mail.Enabled() {

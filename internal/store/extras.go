@@ -248,8 +248,12 @@ func (s *Store) DeleteNewsletter(id int64) error {
 // ---------- media ----------
 
 func (s *Store) CreateMedia(m *model.Media) (int64, error) {
+	var uploader any
+	if m.UploaderID > 0 {
+		uploader = m.UploaderID
+	}
 	res, err := s.DB().Exec(`INSERT INTO media(uploader_id,filename,path,mime,size,created_at)
-		VALUES(?,?,?,?,?,?)`, m.UploaderID, m.Filename, m.Path, m.MIME, m.Size, nowRFC())
+		VALUES(?,?,?,?,?,?)`, uploader, m.Filename, m.Path, m.MIME, m.Size, nowRFC())
 	if err != nil {
 		return 0, err
 	}
