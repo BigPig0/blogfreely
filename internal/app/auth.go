@@ -426,6 +426,12 @@ func (a *App) createBlogForUser(user *model.User, title, description, lang strin
 		}
 		alias = fmt.Sprintf("%s-%d", baseAlias, i)
 	}
+	return a.createBlogWithAlias(user, alias, title, description, lang)
+}
+
+// createBlogWithAlias creates a blog for an account with an explicit alias.
+// Callers that accept a user-supplied alias must validate it first.
+func (a *App) createBlogWithAlias(user *model.User, alias, title, description, lang string) (*model.Blog, error) {
 	if lang == "" {
 		lang = a.defaultLang()
 	}

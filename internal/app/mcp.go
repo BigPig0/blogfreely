@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"blogfreely/internal/db"
+	"blogfreely/internal/i18n"
 	"blogfreely/internal/model"
 	"blogfreely/internal/security"
 )
@@ -134,7 +136,7 @@ func (a *App) mcpPost(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		resp.Result = map[string]any{"tools": mcpTools()}
+		resp.Result = map[string]any{"tools": mcpTools(u)}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -142,7 +144,7 @@ func (a *App) mcpPost(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil || params.Name == "" {
 			resp.Error = &mcpRPCError{Code: -32602, Message: "invalid params"}
-		} else if !mcpKnownTool(params.Name) {
+		} else if !mcpKnownTool(u, params.Name) {
 			resp.Error = &mcpRPCError{Code: -32602, Message: "unknown tool: " + params.Name}
 		} else {
 			text, isErr := a.mcpCallTool(u, r, params.Name, params.Arguments)
@@ -176,8 +178,8 @@ func (a *App) mcpInitializeResult(raw json.RawMessage) map[string]any {
 	}
 }
 
-func mcpTools() []map[string]any {
-	return []map[string]any{
+func mcpTools(u *model.User) []map[string]any {
+	tools := []map[string]any{
 		{
 			"name":        "list_blogs",
 			"description": "List the blogs the authenticated user can publish to (alias, title, url).",
@@ -283,10 +285,31 @@ func mcpTools() []map[string]any {
 			},
 		},
 	}
+	if u == nil || !u.IsAdmin() {
+		return tools
+	}
+	return append(tools, map[string]any{
+		"name":        "create_user",
+		"description": "Administrator only: create a member account and its first blog. The account can sign in and publish to that blog; it cannot create users or extra blogs.",
+		"inputSchema": map[string]any{
+			"type":     "object",
+			"required": []string{"username", "email", "password", "blog_title"},
+			"properties": map[string]any{
+				"username":         map[string]any{"type": "string", "description": "Login username (letters, digits, hyphen or underscore)"},
+				"email":            map[string]any{"type": "string"},
+				"password":         map[string]any{"type": "string", "minLength": 8},
+				"display_name":     map[string]any{"type": "string", "description": "Nickname shown on comments; defaults to username"},
+				"blog_alias":       map[string]any{"type": "string", "description": "Blog URL alias; defaults to username"},
+				"blog_title":       map[string]any{"type": "string"},
+				"blog_description": map[string]any{"type": "string"},
+				"language":         map[string]any{"type": "string", "enum": []string{"zh-CN", "en"}, "description": "Account and blog language; defaults to the site default"},
+			},
+		},
+	})
 }
 
-func mcpKnownTool(name string) bool {
-	for _, t := range mcpTools() {
+func mcpKnownTool(u *model.User, name string) bool {
+	for _, t := range mcpTools(u) {
 		if t["name"] == name {
 			return true
 		}
@@ -298,7 +321,7 @@ func mcpKnownTool(name string) bool {
 // whether the call failed at the tool level.
 func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.RawMessage) (string, bool) {
 	switch name {
-	case "create_post", "update_post", "delete_post", "create_comment":
+	case "create_post", "update_post", "delete_post", "create_comment", "create_user":
 		if !a.limits.Allow("api-write:"+strconv.FormatInt(u.ID, 10), 60, time.Minute) {
 			return "rate limit exceeded", true
 		}
@@ -327,6 +350,8 @@ func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.
 		text, err = a.mcpCreateComment(u, r, raw)
 	case "list_comments":
 		text, err = a.mcpListComments(raw)
+	case "create_user":
+		text, err = a.mcpCreateUser(u, r, raw)
 	default:
 		return "unknown tool: " + name, true
 	}
@@ -334,6 +359,90 @@ func (a *App) mcpCallTool(u *model.User, r *http.Request, name string, raw json.
 		return err.Error(), true
 	}
 	return text, false
+}
+
+func (a *App) mcpCreateUser(u *model.User, r *http.Request, raw json.RawMessage) (string, error) {
+	if u == nil || !u.IsAdmin() {
+		return "", fmt.Errorf("forbidden: administrator only")
+	}
+	var in struct {
+		Username        string `json:"username"`
+		Email           string `json:"email"`
+		Password        string `json:"password"`
+		DisplayName     string `json:"display_name"`
+		BlogAlias       string `json:"blog_alias"`
+		BlogTitle       string `json:"blog_title"`
+		BlogDescription string `json:"blog_description"`
+		Language        string `json:"language"`
+	}
+	if err := mcpArgs(raw, &in); err != nil {
+		return "", fmt.Errorf("invalid arguments: %v", err)
+	}
+	username := strings.TrimSpace(in.Username)
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	if !validUsername(username) || !validEmail(email) || len(in.Password) < 8 {
+		return "", fmt.Errorf("username, valid email and a password of at least 8 characters are required")
+	}
+	display := trim(in.DisplayName, 80)
+	if display == "" {
+		display = username
+	}
+	language := a.defaultLang()
+	if strings.TrimSpace(in.Language) != "" {
+		language = i18n.Normalize(in.Language)
+	}
+	blogAlias := strings.ToLower(strings.TrimSpace(in.BlogAlias))
+	if blogAlias == "" {
+		blogAlias = strings.ToLower(username)
+	}
+	blogTitle := trim(in.BlogTitle, 120)
+	if blogTitle == "" {
+		return "", fmt.Errorf("blog_title is required")
+	}
+	if !aliasAvailable(blogAlias) {
+		return "", fmt.Errorf("blog_alias %q is invalid or reserved", blogAlias)
+	}
+	if _, err := a.store.UserByUsername(username); err == nil {
+		return "", fmt.Errorf("username %q is already taken", username)
+	}
+	if _, err := a.store.UserByEmail(email); err == nil {
+		return "", fmt.Errorf("email is already registered")
+	}
+	if _, err := a.store.BlogByAlias(blogAlias); err == nil {
+		return "", fmt.Errorf("blog_alias %q is already in use", blogAlias)
+	}
+	hash, err := security.HashPassword(in.Password)
+	if err != nil {
+		return "", fmt.Errorf("could not hash password")
+	}
+	newUser := &model.User{
+		Username: username, Email: email, PasswordHash: hash, DisplayName: display,
+		Role: "author", Status: "active", Language: language, EmailVerified: true,
+		CanCreateBlogs: false, MaxBlogs: 1, CreatedByAdmin: true,
+	}
+	id, err := a.store.CreateUser(newUser)
+	if err != nil {
+		if db.IsUnique(err) {
+			return "", fmt.Errorf("username or email already exists")
+		}
+		return "", fmt.Errorf("could not create user")
+	}
+	newUser.ID = id
+	blog, err := a.createBlogWithAlias(newUser, blogAlias, blogTitle,
+		trim(in.BlogDescription, 500), language)
+	if err != nil {
+		_ = a.store.DeleteUser(id)
+		return "", fmt.Errorf("could not create blog")
+	}
+	a.invalidateAllPages(r)
+	return mcpJSON(map[string]any{
+		"id": id, "username": username, "email": email, "display_name": display,
+		"role": "author", "language": language,
+		"blog": map[string]any{
+			"id": blog.ID, "alias": blog.Alias, "title": blog.Title,
+			"description": blog.Description, "url": "/" + blog.Alias + "/",
+		},
+	}), nil
 }
 
 // mcpResolveBlog resolves a blog alias argument: empty picks the user's

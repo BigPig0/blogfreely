@@ -133,7 +133,7 @@ func TestMCPProtocolAndTools(t *testing.T) {
 	}
 	for _, want := range []string{
 		"list_blogs", "list_posts", "get_post", "create_post", "update_post",
-		"delete_post", "create_comment", "list_comments",
+		"delete_post", "create_comment", "list_comments", "create_user",
 	} {
 		if !names[want] {
 			t.Fatalf("tools/list missing %s: %v", want, names)
@@ -283,6 +283,109 @@ func TestMCPMemberPermissions(t *testing.T) {
 		"blog": alias, "slug": slug,
 	}); isErr || strings.Contains(text, "member comment") {
 		t.Fatalf("pending comment leaked into approved list: %q", text)
+	}
+}
+
+func TestMCPCreateUserAdminOnly(t *testing.T) {
+	site := newTestSite(t)
+	admin := site.bootstrap(t)
+	adminToken := apiTokenFor(t, site, admin.ID, "admin-create-user")
+	member := site.createMember(t, "writer", "writer-password")
+	memberToken := apiTokenFor(t, site, member.ID, "member-create-user")
+
+	toolsList := func(token string) map[string]bool {
+		t.Helper()
+		status, out := mcpRequest(t, site, token, map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+		})
+		if status != http.StatusOK {
+			t.Fatalf("tools/list status = %d: %v", status, out)
+		}
+		names := map[string]bool{}
+		for _, item := range out["result"].(map[string]any)["tools"].([]any) {
+			names[item.(map[string]any)["name"].(string)] = true
+		}
+		return names
+	}
+	if !toolsList(adminToken)["create_user"] {
+		t.Fatal("admin tools/list missing create_user")
+	}
+	if toolsList(memberToken)["create_user"] {
+		t.Fatal("member tools/list must not include create_user")
+	}
+
+	// A normal member cannot call the admin tool directly either.
+	status, out := mcpRequest(t, site, memberToken, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "create_user", "arguments": map[string]any{
+			"username": "sneak", "email": "sneak@example.com", "password": "password123",
+			"blog_title": "Sneak",
+		}},
+	})
+	if status != http.StatusOK || out["error"] == nil {
+		t.Fatalf("member create_user call = %d %v, want JSON-RPC error", status, out)
+	}
+
+	// Admin creates a member with a named blog in one call.
+	text, isErr := mcpTool(t, site, adminToken, "create_user", map[string]any{
+		"username": "breeze", "email": "breeze@example.com", "password": "breeze-pass-123",
+		"display_name": "江上清风", "blog_alias": "breeze", "blog_title": "江上清风",
+		"blog_description": "取之无禁，用之不竭。", "language": "zh-CN",
+	})
+	if isErr {
+		t.Fatalf("create_user failed: %s", text)
+	}
+	var created struct {
+		ID          int64  `json:"id"`
+		Username    string `json:"username"`
+		DisplayName string `json:"display_name"`
+		Blog        struct {
+			Alias       string `json:"alias"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		} `json:"blog"`
+	}
+	if err := json.Unmarshal([]byte(text), &created); err != nil {
+		t.Fatalf("decode create_user result %q: %v", text, err)
+	}
+	if created.ID == 0 || created.Username != "breeze" || created.DisplayName != "江上清风" ||
+		created.Blog.Alias != "breeze" || created.Blog.Title != "江上清风" ||
+		created.Blog.Description != "取之无禁，用之不竭。" {
+		t.Fatalf("unexpected create_user result: %+v", created)
+	}
+	u, err := site.store.UserByUsername("breeze")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Role != "author" || !u.CreatedByAdmin || !u.EmailVerified || u.Language != "zh-CN" ||
+		u.CanCreateBlogs {
+		t.Fatalf("new user flags = %+v", u)
+	}
+	if !security.VerifyPassword(u.PasswordHash, "breeze-pass-123") {
+		t.Fatal("password does not verify")
+	}
+	blog, err := site.store.BlogByAlias("breeze")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blog.OwnerID != u.ID || blog.Title != "江上清风" || blog.Language != "zh-CN" {
+		t.Fatalf("new blog = %+v", blog)
+	}
+	if resp, body := site.get(t, "/breeze/"); resp.StatusCode != 200 || !strings.Contains(body, "江上清风") {
+		t.Fatalf("new blog page = %d", resp.StatusCode)
+	}
+
+	// Duplicate account/alias is rejected cleanly and a new member still
+	// cannot see admin tools.
+	text, isErr = mcpTool(t, site, adminToken, "create_user", map[string]any{
+		"username": "breeze", "email": "other@example.com", "password": "password123",
+		"blog_title": "Other",
+	})
+	if !isErr || !strings.Contains(text, "already taken") {
+		t.Fatalf("duplicate create_user = %q (err=%v)", text, isErr)
+	}
+	if toolsList(apiTokenFor(t, site, u.ID, "breeze-agent"))["create_user"] {
+		t.Fatal("new member must not see create_user")
 	}
 }
 

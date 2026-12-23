@@ -252,6 +252,7 @@ WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_
 工具：`list_blogs`、`list_posts`、`get_post`、`create_post`（Markdown，默认发布，
 可传 `status: "draft"`）、`update_post`、`delete_post`、`create_comment`
 （`blog` + `slug` + `content`，可带 `parent_id` 回复；评论作者为账号昵称）、`list_comments`。
+管理员令牌额外可见并调用 `create_user`（创建普通作者账号及其首个博客：用户名、邮箱、密码、显示昵称、博客别名/名称/简介、语言）；普通用户的 `tools/list` 不返回该工具，直接调用也会被拒绝。
 
 Agent 配置示例（支持 HTTP MCP 的客户端）：
 
