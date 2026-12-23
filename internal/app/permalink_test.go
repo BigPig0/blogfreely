@@ -29,8 +29,8 @@ func TestCanonicalPostPermalinkRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	post.ID = id
-	post.BlogAlias = blog.Alias
-	canonical := "/" + blog.Alias + "/2026/02/03/" + strconv.FormatInt(id, 10)
+	post.BlogAlias = blog.Username
+	canonical := "/" + blog.Username + "/2026/02/03/" + strconv.FormatInt(id, 10)
 	if got := post.Path(); got != canonical {
 		t.Fatalf("post path = %q, want %q", got, canonical)
 	}
@@ -50,23 +50,23 @@ func TestCanonicalPostPermalinkRoutes(t *testing.T) {
 
 	// The WriteFreely-style slug URL and slug history keep redirecting to the
 	// canonical date + id path, preserving query strings.
-	legacy, _ := site.get(t, "/"+blog.Alias+"/hello-world?reply=2")
+	legacy, _ := site.get(t, "/"+blog.Username+"/hello-world?reply=2")
 	if legacy.StatusCode != http.StatusMovedPermanently || legacy.Header.Get("Location") != canonical+"?reply=2" {
 		t.Fatalf("legacy slug redirect = %d %q", legacy.StatusCode, legacy.Header.Get("Location"))
 	}
 
 	// A stale or differently spelled date for the same post redirects to the
 	// single canonical spelling.
-	wrongDate, _ := site.get(t, "/"+blog.Alias+"/2025/12/31/"+strconv.FormatInt(id, 10)+"?reply=2")
+	wrongDate, _ := site.get(t, "/"+blog.Username+"/2025/12/31/"+strconv.FormatInt(id, 10)+"?reply=2")
 	if wrongDate.StatusCode != http.StatusMovedPermanently || wrongDate.Header.Get("Location") != canonical+"?reply=2" {
 		t.Fatalf("wrong date redirect = %d %q", wrongDate.StatusCode, wrongDate.Header.Get("Location"))
 	}
 
 	for _, path := range []string{
-		"/" + blog.Alias + "/2026/13/03/" + strconv.FormatInt(id, 10),
-		"/" + blog.Alias + "/2026/02/03/999999",
+		"/" + blog.Username + "/2026/13/03/" + strconv.FormatInt(id, 10),
+		"/" + blog.Username + "/2026/02/03/999999",
 		"/missing-blog/2026/02/03/" + strconv.FormatInt(id, 10),
-		"/" + blog.Alias + "/2026/02/03/not-an-id",
+		"/" + blog.Username + "/2026/02/03/not-an-id",
 	} {
 		resp, _ := site.get(t, path)
 		if resp.StatusCode != http.StatusNotFound {
@@ -86,7 +86,7 @@ func TestCanonicalPostPermalinkRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft.ID = draftID
-	draft.BlogAlias = blog.Alias
+	draft.BlogAlias = blog.Username
 	if resp, _ := site.get(t, draft.Path()); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("anonymous draft status = %d, want 404", resp.StatusCode)
 	}
@@ -95,15 +95,11 @@ func TestCanonicalPostPermalinkRoutes(t *testing.T) {
 func TestCanonicalPostURLsAcrossPublicOutputs(t *testing.T) {
 	site := newTestSite(t)
 	user := site.bootstrap(t)
-	blog := &model.Blog{
-		OwnerID: user.ID, Alias: "canon", Title: "Canonical Blog",
-		APEnabled: true, Language: "en",
-	}
-	blogID, err := site.store.CreateBlog(blog)
-	if err != nil {
+	blog := site.createBlog(t, user.ID, "canon", "Canonical Blog", "")
+	blog.APEnabled = true
+	if err := site.store.UpdateUserSettings(blog); err != nil {
 		t.Fatal(err)
 	}
-	blog.ID = blogID
 	post := &model.Post{
 		BlogID: blog.ID, AuthorID: user.ID, Slug: "hello-feed", Title: "Hello Feed",
 		ContentHTML: "<p>hello body</p>", ContentText: "hello body",
@@ -114,13 +110,13 @@ func TestCanonicalPostURLsAcrossPublicOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	post.ID = postID
-	post.BlogAlias = blog.Alias
+	post.BlogAlias = blog.Username
 	path := post.Path()
 	absURL := "http://example.test" + path
 
 	// RSS feeds (site and blog) and the sitemap all advertise the canonical
 	// permalink instead of the slug path.
-	for _, feed := range []string{"/feed.xml", "/" + blog.Alias + "/feed/"} {
+	for _, feed := range []string{"/feed.xml", "/" + blog.Username + "/feed/"} {
 		resp, body := site.get(t, feed)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s status = %d", feed, resp.StatusCode)
@@ -131,7 +127,7 @@ func TestCanonicalPostURLsAcrossPublicOutputs(t *testing.T) {
 		if !strings.Contains(body, `<guid isPermaLink="true">`+absURL+"</guid>") {
 			t.Errorf("%s missing canonical guid %q", feed, absURL)
 		}
-		if strings.Contains(body, "/"+blog.Alias+"/hello-feed") {
+		if strings.Contains(body, "/"+blog.Username+"/hello-feed") {
 			t.Errorf("%s still contains legacy slug URL", feed)
 		}
 	}
@@ -141,7 +137,7 @@ func TestCanonicalPostURLsAcrossPublicOutputs(t *testing.T) {
 	}
 
 	// ActivityPub keeps its stable object id but exposes the canonical page.
-	resp, body := site.get(t, "/ap/"+blog.Alias+"/posts/"+strconv.FormatInt(postID, 10))
+	resp, body := site.get(t, "/ap/"+blog.Username+"/posts/"+strconv.FormatInt(postID, 10))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("AP post status = %d: %s", resp.StatusCode, body)
 	}
@@ -152,7 +148,7 @@ func TestCanonicalPostURLsAcrossPublicOutputs(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &obj); err != nil {
 		t.Fatal(err)
 	}
-	if obj.ID != "http://example.test/ap/"+blog.Alias+"/posts/"+strconv.FormatInt(postID, 10) {
+	if obj.ID != "http://example.test/ap/"+blog.Username+"/posts/"+strconv.FormatInt(postID, 10) {
 		t.Fatalf("AP object id = %q", obj.ID)
 	}
 	if obj.URL != absURL {
@@ -161,7 +157,7 @@ func TestCanonicalPostURLsAcrossPublicOutputs(t *testing.T) {
 
 	// Home, blog listing, archive and search result links all use the
 	// canonical path.
-	for _, page := range []string{"/", "/" + blog.Alias + "/", "/archive", "/search?q=hello"} {
+	for _, page := range []string{"/", "/" + blog.Username + "/", "/archive", "/search?q=hello"} {
 		resp, body := site.get(t, page)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET %s = %d", page, resp.StatusCode)
@@ -190,10 +186,10 @@ func TestLegacyCommentEndpointStillAcceptsSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 	post.ID = id
-	post.BlogAlias = blog.Alias
+	post.BlogAlias = blog.Username
 	site.login(t)
 	csrf := site.csrfFrom(t, post.Path())
-	resp, body := site.postForm(t, "/comment/"+blog.Alias+"/cached-form", url.Values{
+	resp, body := site.postForm(t, "/comment/"+blog.Username+"/cached-form", url.Values{
 		"csrf":    {csrf},
 		"content": {"from an old page"},
 	})

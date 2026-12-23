@@ -119,7 +119,7 @@
   <a href="/me/posts?status=published"><b>{{index .Stats "published"}}</b> {{t "common.published"}}</a>
   <a href="/me/comments"><b>{{index .Stats "comments"}}</b> {{t "me.comments_total"}}</a>
   <a href="/me/comments?status=pending"><b>{{index .Stats "pending"}}</b> {{t "me.pending"}}</a>
-  <a href="/me/blogs"><b>{{index .Stats "blogs"}}</b> {{t "me.blogs_total"}}</a>
+  <a href="/me/profile">{{t "admin.profile"}}</a>
 </div>
 {{end}}
 
@@ -128,7 +128,6 @@
 <aside class="admin-side">
   <a href="/me/posts" class="{{if hasPrefix .Path "/me/posts"}}active{{end}}">{{t "me.posts"}}</a>
   <a href="/me/comments" class="{{if hasPrefix .Path "/me/comments"}}active{{end}}">{{t "me.comments"}}</a>
-  <a href="/me/blogs" class="{{if hasPrefix .Path "/me/blogs"}}active{{end}}">{{t "me.blogs"}}</a>
   <a href="/me/media" class="{{if hasPrefix .Path "/me/media"}}active{{end}}">{{t "me.media"}}</a>
   <a href="/me/profile" class="{{if hasPrefix .Path "/me/profile"}}active{{end}}">{{t "admin.profile"}}</a>
 </aside>

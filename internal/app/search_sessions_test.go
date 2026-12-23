@@ -70,7 +70,7 @@ func TestSearchPaginationHTTP(t *testing.T) {
 		t.Fatal("out-of-range page was not clamped in pagination")
 	}
 
-	blogBase := site.server.URL + "/" + blog.Alias + "/search?q=" + q
+	blogBase := site.server.URL + "/" + blog.Username + "/search?q=" + q
 	_, body = getWith(t, client, blogBase, nil)
 	if n := strings.Count(body, `<article class="search-result">`); n != 20 {
 		t.Fatalf("blog search first page results = %d, want 20", n)

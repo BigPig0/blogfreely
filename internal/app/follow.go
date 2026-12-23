@@ -25,7 +25,7 @@ func (a *App) toggleFollow(w http.ResponseWriter, r *http.Request, follow bool) 
 		a.renderError(w, r, 404, "error.not_found")
 		return
 	}
-	if blog.OwnerID != u.ID {
+	if blog.ID != u.ID {
 		if follow {
 			err = a.store.FollowBlog(u.ID, blog.ID)
 		} else {
@@ -38,7 +38,7 @@ func (a *App) toggleFollow(w http.ResponseWriter, r *http.Request, follow bool) 
 	}
 	next := a.stripBasePath(sanitizeNext(r.FormValue("next")))
 	if next == "" {
-		next = "/" + blog.Alias + "/"
+		next = "/" + blog.Username + "/"
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }

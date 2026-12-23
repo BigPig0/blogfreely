@@ -126,6 +126,9 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 		nu := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: username,
 			Role: role, Status: status, Language: lang, EmailVerified: true,
 			CreatedByAdmin: true}
+		if err := a.initNewUserProfile(nu); err != nil {
+			a.log.Warn("migrate user profile", "username", username, "err", err)
+		}
 		id, err := a.store.CreateUser(nu)
 		if err != nil {
 			a.log.Warn("migrate user", "username", username, "err", err)
@@ -180,8 +183,9 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 		krows.Close()
 	}
 
-	blogMap := map[int64]int64{}
-	blogsCreated := 0
+	profileMap := map[int64]int64{}
+	profilesCreated := 0
+	updatedUsers := map[int64]bool{}
 	for _, c := range collections {
 		ownerID, ok := userMap[c.owner]
 		if !ok {
@@ -193,42 +197,44 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 			alias = sanitizeUsername(c.title)
 		}
 		if alias == "" {
-			alias = fmt.Sprintf("blog-%d", c.id)
+			alias = fmt.Sprintf("user-%d", ownerID)
 		}
 		if !aliasAvailable(alias) {
-			alias = fmt.Sprintf("%s-blog", alias)
+			alias = fmt.Sprintf("user-%d", ownerID)
 		}
-		if !aliasAvailable(alias) {
-			alias = fmt.Sprintf("blog-%d", c.id)
+		profileMap[c.id] = ownerID
+		if updatedUsers[ownerID] {
+			continue
 		}
+		updatedUsers[ownerID] = true
+		profilesCreated++
 		if dryRun {
-			fmt.Printf("blog %-20s -> /%s/ (%q)\n", c.alias, alias, c.title)
-			blogMap[c.id] = -1
-			blogsCreated++
+			fmt.Printf("profile %-20s -> /%s/ (%q)\n", c.alias, alias, c.title)
 			continue
 		}
-		if existing, err := a.store.BlogByAlias(alias); err == nil {
-			blogMap[c.id] = existing.ID
-			skipped++
-			continue
-		}
-		b := &model.Blog{OwnerID: ownerID, Alias: alias, Title: c.title, Description: c.desc,
-			Theme: "default", CustomCSS: c.customCSS, Language: lang, APEnabled: a.cfg.Federation.Enabled}
-		if b.APEnabled {
-			if k, ok := actorKeys[c.id]; ok && strings.Contains(k.priv, "PRIVATE KEY") && strings.Contains(k.pub, "PUBLIC KEY") {
-				b.APPrivateKey, b.APPublicKey = k.priv, k.pub
-			} else if priv, pub, err := federation.GenerateKeyPair(); err == nil {
-				b.APPrivateKey, b.APPublicKey = priv, pub
+		// Move the account to the collection alias when possible; if another
+		// account already owns that username, keep the original username.
+		if alias != "" {
+			if existing, err := a.store.UserByUsername(alias); err != nil || existing.ID == ownerID {
+				if _, err := a.store.DB().Exec(`UPDATE users SET username=? WHERE id=?`, alias, ownerID); err != nil {
+					a.log.Warn("migrate profile username", "alias", alias, "err", err)
+				}
 			}
 		}
-		id, err := a.store.CreateBlog(b)
-		if err != nil {
-			a.log.Warn("migrate blog", "alias", alias, "err", err)
-			skipped++
-			continue
+		priv, pub := "", ""
+		if a.cfg.Federation.Enabled {
+			if k, ok := actorKeys[c.id]; ok && strings.Contains(k.priv, "PRIVATE KEY") && strings.Contains(k.pub, "PUBLIC KEY") {
+				priv, pub = k.priv, k.pub
+			} else if p, q, err := federation.GenerateKeyPair(); err == nil {
+				priv, pub = p, q
+			}
 		}
-		blogMap[c.id] = id
-		blogsCreated++
+		if _, err := a.store.DB().Exec(`UPDATE users SET display_name=?, description=?, custom_css=?,
+			language=?, ap_enabled=?, ap_private_key=?, ap_public_key=?, updated_at=? WHERE id=?`,
+			c.title, c.desc, c.customCSS, lang, boolString(a.cfg.Federation.Enabled), priv, pub, time.Now().UTC().Format(time.RFC3339), ownerID); err != nil {
+			a.log.Warn("migrate profile", "owner", ownerID, "err", err)
+			skipped++
+		}
 	}
 
 	// Remote ActivityPub followers. Older databases may not have these
@@ -242,12 +248,12 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 			if err := frows.Scan(&cid, &actorID, &inbox, &shared); err != nil {
 				continue
 			}
-			blogID, ok := blogMap[cid]
+			blogID, ok := profileMap[cid]
 			if !ok || actorID == "" || inbox == "" {
 				continue
 			}
 			if dryRun {
-				fmt.Printf("follower %s -> blog %d\n", actorID, blogID)
+				fmt.Printf("follower %s -> profile %d\n", actorID, blogID)
 				followersImported++
 				continue
 			}
@@ -287,9 +293,8 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 			skipped++
 			continue
 		}
-		blogID, ok := blogMap[collection.Int64]
-		authorID, ok2 := userMap[owner.Int64]
-		if !ok || !ok2 {
+		profileID, ok := profileMap[collection.Int64]
+		if !ok {
 			skipped++
 			continue
 		}
@@ -301,7 +306,7 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 			postsCreated++
 			continue
 		}
-		slug = a.uniqueSlug(blogID, slug, 0)
+		slug = a.uniqueSlug(profileID, slug, 0)
 		html, text := a.md.Render(content)
 		status := "published"
 		if privacy >= 2 {
@@ -310,7 +315,7 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 				// keep draft out of public listings but preserve the slug
 			}
 		}
-		p := &model.Post{BlogID: blogID, AuthorID: authorID, Slug: slug, Title: ttl,
+		p := &model.Post{BlogID: profileID, AuthorID: profileID, Slug: slug, Title: ttl,
 			ContentMD: content, ContentHTML: html, ContentText: text, Status: status,
 			Pinned: pinned.Valid, PublishedAt: parseWFTime(created.String),
 			CreatedAt: parseOldTime(created.String), UpdatedAt: parseOldTime(updated.String)}
@@ -377,8 +382,8 @@ func (a *App) MigrateWriteFreely(path, keysDir string, dryRun bool) error {
 		}
 	}
 
-	fmt.Printf("WriteFreely import%s: users +%d, blogs +%d, posts +%d, followers +%d, skipped %d\n",
-		dryLabel(dryRun), created, blogsCreated, postsCreated, followersImported, skipped)
+	fmt.Printf("WriteFreely import%s: users +%d, profiles +%d, posts +%d, followers +%d, skipped %d\n",
+		dryLabel(dryRun), created, profilesCreated, postsCreated, followersImported, skipped)
 	return nil
 }
 

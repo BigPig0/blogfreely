@@ -45,27 +45,32 @@ func futureRFC(d time.Duration) string {
 
 // ---------- users ----------
 
-const userCols = `id, username, email, password_hash, display_name, role, status,
-	language, email_verified, can_create_blogs, max_blogs, created_by_admin,
-	created_at, updated_at, last_login_at`
+const userCols = `u.id, u.username, u.email, u.password_hash, u.display_name, u.role, u.status,
+	u.language, u.email_verified, u.created_by_admin, u.created_at, u.updated_at, u.last_login_at,
+	u.description, u.theme, u.custom_css, u.ap_enabled, u.ap_private_key, u.ap_public_key,
+	u.comments_enabled, u.comments_guest, u.comments_moderation,
+	(SELECT COUNT(*) FROM posts p WHERE p.author_id=u.id AND p.status='published'),
+	(SELECT COUNT(*) FROM follows f WHERE f.followee_id=u.id)`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(sc scanner) (*model.User, error) {
 	var u model.User
-	var verified, canCreate, byAdmin int
+	var verified, byAdmin, ap, ce, cg, cm int
 	err := sc.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.DisplayName,
-		&u.Role, &u.Status, &u.Language, &verified, &canCreate, &u.MaxBlogs, &byAdmin,
-		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt)
+		&u.Role, &u.Status, &u.Language, &verified, &byAdmin,
+		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt,
+		&u.Description, &u.Theme, &u.CustomCSS, &ap, &u.APPrivateKey, &u.APPublicKey,
+		&ce, &cg, &cm, &u.PostCount, &u.Followers)
 	if err != nil {
 		return nil, err
 	}
 	u.EmailVerified = verified == 1
-	u.CanCreateBlogs = canCreate == 1
 	u.CreatedByAdmin = byAdmin == 1
-	if u.MaxBlogs < 1 {
-		u.MaxBlogs = 1
-	}
+	u.APEnabled = ap == 1
+	u.CommentsEnabled = ce == 1
+	u.CommentsGuest = cg == 1
+	u.CommentsModeration = cm == 1
 	return &u, nil
 }
 
@@ -81,16 +86,24 @@ func (s *Store) CreateUser(u *model.User) (int64, error) {
 	if u.Status == "" {
 		u.Status = "active"
 	}
-	if u.MaxBlogs < 1 {
-		u.MaxBlogs = 1
+	if u.DisplayName == "" {
+		u.DisplayName = u.Username
+	}
+	if u.Theme == "" {
+		u.Theme = "default"
+		u.CommentsEnabled = true
+		u.CommentsModeration = true
 	}
 	res, err := s.DB().Exec(`INSERT INTO users
 		(username,email,password_hash,display_name,role,status,language,email_verified,
-		can_create_blogs,max_blogs,created_by_admin,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		created_by_admin,created_at,updated_at,description,theme,custom_css,ap_enabled,
+		ap_private_key,ap_public_key,comments_enabled,comments_guest,comments_moderation)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.Language,
-		boolInt(u.EmailVerified), boolInt(u.CanCreateBlogs), u.MaxBlogs, boolInt(u.CreatedByAdmin),
-		u.CreatedAt, u.UpdatedAt)
+		boolInt(u.EmailVerified), boolInt(u.CreatedByAdmin), u.CreatedAt, u.UpdatedAt,
+		u.Description, u.Theme, u.CustomCSS, boolInt(u.APEnabled),
+		u.APPrivateKey, u.APPublicKey, boolInt(u.CommentsEnabled), boolInt(u.CommentsGuest),
+		boolInt(u.CommentsModeration))
 	if err != nil {
 		return 0, err
 	}
@@ -108,20 +121,20 @@ func (s *Store) CountSelfRegisteredUsersSince(since string) (int, error) {
 }
 
 func (s *Store) UserByID(id int64) (*model.User, error) {
-	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`, id))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users u WHERE u.id=?`, id))
 }
 
 func (s *Store) UserByUsername(username string) (*model.User, error) {
-	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users u WHERE u.username=?`, username))
 }
 
 func (s *Store) UserByEmail(email string) (*model.User, error) {
-	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE email=?`, email))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users u WHERE u.email=?`, email))
 }
 
 // UserByLogin matches username or email, case-insensitively.
 func (s *Store) UserByLogin(login string) (*model.User, error) {
-	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users WHERE username=? OR email=?`, login, login))
+	return scanUser(s.DB().QueryRow(`SELECT `+userCols+` FROM users u WHERE u.username=? OR u.email=?`, login, login))
 }
 
 func (s *Store) CountUsers() (int, error) {
@@ -131,7 +144,7 @@ func (s *Store) CountUsers() (int, error) {
 }
 
 func (s *Store) ListUsers() ([]*model.User, error) {
-	rows, err := s.DB().Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
+	rows, err := s.DB().Query(`SELECT ` + userCols + ` FROM users u ORDER BY u.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -171,12 +184,15 @@ func (s *Store) SetUserRoleStatus(id int64, role, status string) error {
 	return nil
 }
 
-func (s *Store) SetUserBlogPolicy(id int64, canCreate bool, maxBlogs int) error {
-	if maxBlogs < 1 {
-		maxBlogs = 1
-	}
-	_, err := s.DB().Exec(`UPDATE users SET can_create_blogs=?, max_blogs=?, updated_at=? WHERE id=?`,
-		boolInt(canCreate), maxBlogs, nowRFC(), id)
+// UpdateUserSettings updates the profile/blog fields that used to live on a
+// separate blog row.
+func (s *Store) UpdateUserSettings(u *model.User) error {
+	_, err := s.DB().Exec(`UPDATE users SET description=?, theme=?, custom_css=?, language=?,
+		ap_enabled=?, comments_enabled=?, comments_guest=?, comments_moderation=?, updated_at=?
+		WHERE id=?`,
+		u.Description, u.Theme, u.CustomCSS, u.Language, boolInt(u.APEnabled),
+		boolInt(u.CommentsEnabled), boolInt(u.CommentsGuest), boolInt(u.CommentsModeration),
+		nowRFC(), u.ID)
 	return err
 }
 

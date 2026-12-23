@@ -25,12 +25,6 @@
           <option value="published" {{if eq (index .Form "status") "published"}}selected{{end}}>{{t "common.published"}}</option>
         </select>
       </label>
-      <label>{{t "admin.select_blog"}}
-        <select name="blog_id">
-          {{$sel := index .Form "blog_id"}}
-          {{range .Blogs}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) $sel}}selected{{end}}>{{.Title}}</option>{{end}}
-        </select>
-      </label>
     </div>
     <label class="full">{{t "common.summary"}} <span class="muted">({{t "common.optional"}})</span>
       <input type="text" name="summary" value="{{index .Form "summary"}}" maxlength="400">

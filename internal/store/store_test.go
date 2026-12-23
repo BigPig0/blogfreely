@@ -40,15 +40,20 @@ func testUser(t *testing.T, st *Store, username string) *model.User {
 	return u
 }
 
+// testBlog updates the account's merged profile so its username/alias is
+// the given handle and returns the profile as a *model.Blog.
 func testBlog(t *testing.T, st *Store, ownerID int64, alias string) *model.Blog {
 	t.Helper()
-	b := &model.Blog{OwnerID: ownerID, Alias: alias, Title: alias, Language: "en"}
-	id, err := st.CreateBlog(b)
+	u, err := st.UserByID(ownerID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.ID = id
-	return b
+	if _, err := st.DB().Exec(`UPDATE users SET username=?, display_name=? WHERE id=?`, alias, alias, ownerID); err != nil {
+		t.Fatal(err)
+	}
+	u.Username = alias
+	u.DisplayName = alias
+	return u
 }
 
 func TestUserLifecycle(t *testing.T) {
@@ -97,13 +102,6 @@ func TestUserLifecycle(t *testing.T) {
 	updated = mustUser(st.UserByID(u.ID))
 	if updated.Role != "admin" || updated.Status != "disabled" {
 		t.Fatalf("role/status = %q/%q", updated.Role, updated.Status)
-	}
-	if err := st.SetUserBlogPolicy(u.ID, true, 3); err != nil {
-		t.Fatal(err)
-	}
-	updated = mustUser(st.UserByID(u.ID))
-	if !updated.CanCreateBlogs || updated.MaxBlogs != 3 {
-		t.Fatalf("policy = %v/%d", updated.CanCreateBlogs, updated.MaxBlogs)
 	}
 	if err := st.SetEmailVerified(u.ID); err != nil {
 		t.Fatal(err)
@@ -236,7 +234,7 @@ func TestBlogPostCommentsAndSearch(t *testing.T) {
 	if got, err := st.BlogByAlias("carol-blog"); err != nil || got.ID != blog.ID {
 		t.Fatalf("BlogByAlias = %+v, %v", got, err)
 	}
-	if got, err := st.BlogByID(blog.ID); err != nil || got.Alias != "carol-blog" {
+	if got, err := st.BlogByID(blog.ID); err != nil || got.Username != "carol-blog" {
 		t.Fatalf("BlogByID = %+v, %v", got, err)
 	}
 	blogs, err := st.BlogsByOwner(u.ID)
@@ -523,16 +521,18 @@ func TestTagSlugCollisionKeepsBothTags(t *testing.T) {
 	}
 }
 
-func TestUpdatePostMovesBlog(t *testing.T) {
+func TestUpdatePostKeepsAuthorProfile(t *testing.T) {
 	st := newTestStore(t)
 	u := testUser(t, st, "mover")
-	b1 := testBlog(t, st, u.ID, "first")
-	b2 := testBlog(t, st, u.ID, "second")
-	p := &model.Post{BlogID: b1.ID, AuthorID: u.ID, Slug: "moved", Title: "Moved", Status: "published"}
+	b := testBlog(t, st, u.ID, "mover")
+	p := &model.Post{BlogID: b.ID, AuthorID: u.ID, Slug: "moved", Title: "Moved", Status: "published"}
 	if _, err := st.CreatePost(p); err != nil {
 		t.Fatal(err)
 	}
-	p.BlogID = b2.ID
+	// Accounts and blogs are merged: updating a post cannot move it to
+	// another profile.
+	p.BlogID = 999
+	p.BlogAlias = "elsewhere"
 	if err := st.UpdatePost(p); err != nil {
 		t.Fatal(err)
 	}
@@ -540,8 +540,8 @@ func TestUpdatePostMovesBlog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.BlogID != b2.ID || got.BlogAlias != "second" {
-		t.Fatalf("post stayed in blog %d (%s), want %d (second)", got.BlogID, got.BlogAlias, b2.ID)
+	if got.AuthorID != u.ID || got.BlogAlias != "mover" {
+		t.Fatalf("post author/alias = %d/%q, want %d/mover", got.AuthorID, got.BlogAlias, u.ID)
 	}
 }
 
@@ -681,12 +681,12 @@ func TestPostSlugHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, slug := range []string{"first", "second"} {
-		old, err := st.PostByOldSlug(b.Alias, slug)
+		old, err := st.PostByOldSlug(b.Username, slug)
 		if err != nil || old.ID != p.ID || old.Slug != "third" {
 			t.Fatalf("old slug %q resolved to %+v, %v", slug, old, err)
 		}
 	}
-	if _, err := st.PostByOldSlug(b.Alias, "third"); err == nil {
+	if _, err := st.PostByOldSlug(b.Username, "third"); err == nil {
 		t.Fatal("the current slug was also stored as history")
 	}
 
@@ -695,10 +695,10 @@ func TestPostSlugHistory(t *testing.T) {
 	if _, err := st.CreatePost(reused); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PostByOldSlug(b.Alias, "first"); err == nil {
+	if _, err := st.PostByOldSlug(b.Username, "first"); err == nil {
 		t.Fatal("reused slug still had a redirect entry")
 	}
-	if got, err := st.PostBySlug(b.Alias, "first"); err != nil || got.ID != reused.ID {
+	if got, err := st.PostBySlug(b.Username, "first"); err != nil || got.ID != reused.ID {
 		t.Fatalf("reused slug lookup = %+v, %v", got, err)
 	}
 
@@ -706,7 +706,7 @@ func TestPostSlugHistory(t *testing.T) {
 	if err := st.DeletePost(p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PostByOldSlug(b.Alias, "second"); err == nil {
+	if _, err := st.PostByOldSlug(b.Username, "second"); err == nil {
 		t.Fatal("deleted post still resolved from its old slug")
 	}
 }

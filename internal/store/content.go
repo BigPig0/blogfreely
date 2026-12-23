@@ -12,145 +12,68 @@ import (
 	"blogfreely/internal/model"
 )
 
-// ---------- blogs ----------
-
-const blogCols = `b.id,b.owner_id,b.alias,b.title,b.description,b.theme,b.custom_css,b.language,
-	b.ap_enabled,b.ap_private_key,b.ap_public_key,b.created_at,b.updated_at,
-	b.comments_enabled,b.comments_guest,b.comments_moderation,
-	COALESCE(NULLIF(u.display_name,''),u.username),u.email,
-	(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published'),
-	(SELECT COUNT(*) FROM blog_follows f WHERE f.blog_id=b.id)`
-
-func scanBlog(sc scanner) (*model.Blog, error) {
-	var b model.Blog
-	var ap, ce, cg, cm int
-	err := sc.Scan(&b.ID, &b.OwnerID, &b.Alias, &b.Title, &b.Description, &b.Theme,
-		&b.CustomCSS, &b.Language, &ap, &b.APPrivateKey, &b.APPublicKey,
-		&b.CreatedAt, &b.UpdatedAt, &ce, &cg, &cm,
-		&b.OwnerName, &b.OwnerEmail, &b.PostCount, &b.Followers)
-	if err != nil {
-		return nil, err
-	}
-	b.APEnabled = ap == 1
-	b.CommentsEnabled = ce == 1
-	b.CommentsGuest = cg == 1
-	b.CommentsModeration = cm == 1
-	b.CommentsSet = true
-	return &b, nil
-}
-
-func (s *Store) CreateBlog(b *model.Blog) (int64, error) {
-	now := nowRFC()
-	if b.Theme == "" {
-		b.Theme = "default"
-	}
-	if !b.CommentsSet {
-		b.CommentsEnabled = true
-		b.CommentsGuest = false
-		b.CommentsModeration = true
-		b.CommentsSet = true
-	}
-	res, err := s.DB().Exec(`INSERT INTO blogs(owner_id,alias,title,description,theme,custom_css,
-		language,ap_enabled,ap_private_key,ap_public_key,comments_enabled,comments_guest,
-		comments_moderation,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		b.OwnerID, b.Alias, b.Title, b.Description, b.Theme, b.CustomCSS,
-		b.Language, boolInt(b.APEnabled), b.APPrivateKey, b.APPublicKey,
-		boolInt(b.CommentsEnabled), boolInt(b.CommentsGuest), boolInt(b.CommentsModeration),
-		now, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
-}
+// ---------- profile/blog lookups ----------
+//
+// Accounts and blogs are merged: a profile is a user row, so the legacy
+// Blog* helpers simply return the account with the same id/username.
 
 func (s *Store) BlogByAlias(alias string) (*model.Blog, error) {
-	return scanBlog(s.DB().QueryRow(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id WHERE b.alias=?`, alias))
+	return s.UserByUsername(alias)
 }
 
 func (s *Store) BlogByID(id int64) (*model.Blog, error) {
-	return scanBlog(s.DB().QueryRow(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id WHERE b.id=?`, id))
+	return s.UserByID(id)
 }
 
+// BlogsByOwner returns the single profile owned by an account.
 func (s *Store) BlogsByOwner(ownerID int64) ([]*model.Blog, error) {
-	rows, err := s.DB().Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id WHERE b.owner_id=? ORDER BY b.id`, ownerID)
+	u, err := s.UserByID(ownerID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []*model.Blog
-	for rows.Next() {
-		b, err := scanBlog(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
+	return []*model.Blog{u}, nil
 }
 
 func (s *Store) ListBlogs() ([]*model.Blog, error) {
-	rows, err := s.DB().Query(`SELECT ` + blogCols + ` FROM blogs b JOIN users u ON u.id=b.owner_id ORDER BY b.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*model.Blog
-	for rows.Next() {
-		b, err := scanBlog(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
+	return s.ListUsers()
 }
 
+// UpdateBlog updates the profile fields that used to belong to the blog.
 func (s *Store) UpdateBlog(b *model.Blog) error {
-	_, err := s.DB().Exec(`UPDATE blogs SET title=?, description=?, theme=?, custom_css=?,
-		language=?, ap_enabled=?, comments_enabled=?, comments_guest=?, comments_moderation=?,
-		updated_at=? WHERE id=?`,
-		b.Title, b.Description, b.Theme, b.CustomCSS, b.Language, boolInt(b.APEnabled),
-		boolInt(b.CommentsEnabled), boolInt(b.CommentsGuest), boolInt(b.CommentsModeration),
-		nowRFC(), b.ID)
-	return err
+	return s.UpdateUserSettings(b)
 }
 
 func (s *Store) SetBlogKeys(id int64, privatePEM, publicPEM string) error {
-	_, err := s.DB().Exec(`UPDATE blogs SET ap_private_key=?, ap_public_key=?, updated_at=? WHERE id=?`,
+	_, err := s.DB().Exec(`UPDATE users SET ap_private_key=?, ap_public_key=?, updated_at=? WHERE id=?`,
 		privatePEM, publicPEM, nowRFC(), id)
 	return err
 }
 
-func (s *Store) SetBlogTheme(id int64, theme, css string) error {
-	_, err := s.DB().Exec(`UPDATE blogs SET theme=?, custom_css=?, updated_at=? WHERE id=?`, theme, css, nowRFC(), id)
-	return err
-}
-
-func (s *Store) DeleteBlog(id int64) error {
-	_, err := s.DB().Exec(`DELETE FROM blogs WHERE id=?`, id)
+func (s *Store) SetUserTheme(id int64, theme, css string) error {
+	_, err := s.DB().Exec(`UPDATE users SET theme=?, custom_css=?, updated_at=? WHERE id=?`, theme, css, nowRFC(), id)
 	return err
 }
 
 // ---------- posts ----------
 
-const postCols = `p.id,p.blog_id,p.author_id,p.slug,p.title,p.summary,p.content_md,p.content_html,
+const postCols = `p.id,p.author_id,p.slug,p.title,p.summary,p.content_md,p.content_html,
 	p.content_text,p.status,p.pinned,p.published_at,p.scheduled_at,p.created_at,p.updated_at,p.ap_id,p.ap_delivered_at,
-	b.alias,b.title,b.title,
+	u.username,u.display_name,u.display_name,
 	(SELECT COUNT(*) FROM comments c WHERE c.post_id=p.id AND c.status='approved')`
 
-const postFrom = ` FROM posts p JOIN blogs b ON b.id=p.blog_id JOIN users u ON u.id=p.author_id `
+const postFrom = ` FROM posts p JOIN users u ON u.id=p.author_id `
 
 func scanPost(sc scanner) (*model.Post, error) {
 	var p model.Post
 	var pinned int
-	err := sc.Scan(&p.ID, &p.BlogID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
+	err := sc.Scan(&p.ID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
 		&p.ContentMD, &p.ContentHTML, &p.ContentText, &p.Status, &pinned,
 		&p.PublishedAt, &p.ScheduledAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
 		&p.BlogAlias, &p.BlogTitle, &p.AuthorName, &p.Comments)
 	if err != nil {
 		return nil, err
 	}
+	p.BlogID = p.AuthorID
 	p.Pinned = pinned == 1
 	return &p, nil
 }
@@ -161,6 +84,12 @@ func (s *Store) CreatePost(p *model.Post) (int64, error) {
 		p.CreatedAt = now
 	}
 	p.UpdatedAt = now
+	authorID := p.AuthorID
+	if authorID == 0 {
+		authorID = p.BlogID
+	}
+	p.AuthorID = authorID
+	p.BlogID = authorID
 	if p.Status == "published" && p.PublishedAt == "" {
 		p.PublishedAt = now
 	}
@@ -169,10 +98,10 @@ func (s *Store) CreatePost(p *model.Post) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO posts(blog_id,author_id,slug,title,summary,content_md,
+	res, err := tx.Exec(`INSERT INTO posts(author_id,slug,title,summary,content_md,
 		content_html,content_text,status,pinned,published_at,scheduled_at,created_at,updated_at,ap_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.BlogID, p.AuthorID, p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.AuthorID, p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML,
 		p.ContentText, p.Status, boolInt(p.Pinned), p.PublishedAt, p.ScheduledAt,
 		p.CreatedAt, p.UpdatedAt, p.APID)
 	if err != nil {
@@ -181,7 +110,7 @@ func (s *Store) CreatePost(p *model.Post) (int64, error) {
 	id, _ := res.LastInsertId()
 	// A new post owns its slug. Drop a historical redirect from a renamed
 	// post so the live article wins over the old one.
-	if _, err := tx.Exec(`DELETE FROM post_slugs WHERE blog_id=? AND slug=?`, p.BlogID, p.Slug); err != nil {
+	if _, err := tx.Exec(`DELETE FROM post_slugs WHERE user_id=? AND slug=?`, p.AuthorID, p.Slug); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -202,25 +131,27 @@ func (s *Store) UpdatePost(p *model.Post) error {
 	}
 	defer tx.Rollback()
 	var oldSlug string
-	var oldBlogID int64
-	if err := tx.QueryRow(`SELECT slug, blog_id FROM posts WHERE id=?`, p.ID).Scan(&oldSlug, &oldBlogID); err != nil {
+	var authorID int64
+	if err := tx.QueryRow(`SELECT slug, author_id FROM posts WHERE id=?`, p.ID).Scan(&oldSlug, &authorID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE posts SET blog_id=?,slug=?,title=?,summary=?,content_md=?,content_html=?,
+	p.AuthorID = authorID
+	p.BlogID = authorID
+	if _, err := tx.Exec(`UPDATE posts SET slug=?,title=?,summary=?,content_md=?,content_html=?,
 		content_text=?,status=?,pinned=?,published_at=?,scheduled_at=?,updated_at=? WHERE id=?`,
-		p.BlogID, p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML, p.ContentText,
+		p.Slug, p.Title, p.Summary, p.ContentMD, p.ContentHTML, p.ContentText,
 		p.Status, boolInt(p.Pinned), p.PublishedAt, p.ScheduledAt, now, p.ID); err != nil {
 		return err
 	}
-	if p.Slug != oldSlug || p.BlogID != oldBlogID {
+	if p.Slug != oldSlug {
 		// The post now owns its new slug; an older redirect must not shadow
 		// it. The previous URL keeps working through post_slugs.
-		if _, err := tx.Exec(`DELETE FROM post_slugs WHERE blog_id=? AND slug=?`, p.BlogID, p.Slug); err != nil {
+		if _, err := tx.Exec(`DELETE FROM post_slugs WHERE user_id=? AND slug=?`, authorID, p.Slug); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO post_slugs(blog_id,post_id,slug,created_at) VALUES(?,?,?,?)
-			ON CONFLICT(blog_id,slug) DO UPDATE SET post_id=excluded.post_id, created_at=excluded.created_at`,
-			oldBlogID, p.ID, oldSlug, now); err != nil {
+		if _, err := tx.Exec(`INSERT INTO post_slugs(user_id,post_id,slug,created_at) VALUES(?,?,?,?)
+			ON CONFLICT(user_id,slug) DO UPDATE SET post_id=excluded.post_id, created_at=excluded.created_at`,
+			authorID, p.ID, oldSlug, now); err != nil {
 			return err
 		}
 	}
@@ -264,29 +195,29 @@ func (s *Store) PublishScheduledPost(id int64, now string) (bool, error) {
 	return n == 1, err
 }
 
-func (s *Store) PostBySlug(blogAlias, slug string) (*model.Post, error) {
-	return scanPost(s.DB().QueryRow(`SELECT `+postCols+postFrom+` WHERE b.alias=? AND p.slug=?`, blogAlias, slug))
+func (s *Store) PostBySlug(profileAlias, slug string) (*model.Post, error) {
+	return scanPost(s.DB().QueryRow(`SELECT `+postCols+postFrom+` WHERE u.username=? AND p.slug=?`, profileAlias, slug))
 }
 
 // PostByOldSlug resolves a slug that a post used before it was renamed. The
 // returned post is the live article, so callers can redirect to its current
 // URL. Current slugs always win because PostBySlug is checked first.
-func (s *Store) PostByOldSlug(blogAlias, slug string) (*model.Post, error) {
+func (s *Store) PostByOldSlug(profileAlias, slug string) (*model.Post, error) {
 	return scanPost(s.DB().QueryRow(`SELECT `+postCols+postFrom+`
 		JOIN post_slugs ps ON ps.post_id=p.id
-		JOIN blogs pb ON pb.id=ps.blog_id
-		WHERE pb.alias=? AND ps.slug=? LIMIT 1`, blogAlias, slug))
+		JOIN users pu ON pu.id=ps.user_id
+		WHERE pu.username=? AND ps.slug=? LIMIT 1`, profileAlias, slug))
 }
 
 func (s *Store) PostByID(id int64) (*model.Post, error) {
 	return scanPost(s.DB().QueryRow(`SELECT `+postCols+postFrom+` WHERE p.id=?`, id))
 }
 
-// SlugExists reports whether a slug is already used in a blog.
-func (s *Store) SlugExists(blogID int64, slug string, excludeID int64) bool {
+// SlugExists reports whether a slug is already used by an account.
+func (s *Store) SlugExists(userID int64, slug string, excludeID int64) bool {
 	var n int
-	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts WHERE blog_id=? AND slug=? AND id<>?`,
-		blogID, slug, excludeID).Scan(&n)
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts WHERE author_id=? AND slug=? AND id<>?`,
+		userID, slug, excludeID).Scan(&n)
 	return err == nil && n > 0
 }
 
@@ -319,23 +250,24 @@ func pageArgs(offset, limit int) (int, int) {
 	return offset, limit
 }
 
-// ListPosts returns posts filtered by blog (0 = all), status ("" = all) and
-// author (0 = all), newest first. Tags are attached in a second query.
-func (s *Store) ListPosts(blogID int64, status string, authorID int64, offset, limit int) ([]*model.Post, error) {
+// ListPosts returns posts filtered by profile (0 = all), status ("" = all)
+// and author (0 = all), newest first. Profile and author are the same merged
+// account; both parameters are kept for caller compatibility.
+func (s *Store) ListPosts(profileID int64, status string, authorID int64, offset, limit int) ([]*model.Post, error) {
 	offset, limit = pageArgs(offset, limit)
 	var where []string
 	var args []any
-	if blogID > 0 {
-		where = append(where, "p.blog_id=?")
-		args = append(args, blogID)
+	owner := profileID
+	if owner == 0 {
+		owner = authorID
+	}
+	if owner > 0 {
+		where = append(where, "p.author_id=?")
+		args = append(args, owner)
 	}
 	if status != "" {
 		where = append(where, "p.status=?")
 		args = append(args, status)
-	}
-	if authorID > 0 {
-		where = append(where, "p.author_id=?")
-		args = append(args, authorID)
 	}
 	cond := "1=1"
 	if len(where) > 0 {
@@ -375,20 +307,20 @@ func (s *Store) CountPostsByAuthorSince(authorID int64, since string) (int, erro
 	return n, err
 }
 
-func (s *Store) CountPosts(blogID int64, status string, authorID int64) (int, error) {
+func (s *Store) CountPosts(profileID int64, status string, authorID int64) (int, error) {
 	var where []string
 	var args []any
-	if blogID > 0 {
-		where = append(where, "blog_id=?")
-		args = append(args, blogID)
+	owner := profileID
+	if owner == 0 {
+		owner = authorID
+	}
+	if owner > 0 {
+		where = append(where, "author_id=?")
+		args = append(args, owner)
 	}
 	if status != "" {
 		where = append(where, "status=?")
 		args = append(args, status)
-	}
-	if authorID > 0 {
-		where = append(where, "author_id=?")
-		args = append(args, authorID)
 	}
 	cond := "1=1"
 	if len(where) > 0 {
@@ -400,9 +332,7 @@ func (s *Store) CountPosts(blogID int64, status string, authorID int64) (int, er
 }
 
 func (s *Store) CountBlogs() (int, error) {
-	var n int
-	err := s.DB().QueryRow(`SELECT COUNT(*) FROM blogs`).Scan(&n)
-	return n, err
+	return s.CountUsers()
 }
 
 // HotPosts returns published posts with the most approved comments, newest
@@ -465,11 +395,11 @@ func (s *Store) RandomPosts(limit int) ([]*model.Post, error) {
 	return out, nil
 }
 
-// ListFollowedPosts returns the newest posts from blogs the user follows.
+// ListFollowedPosts returns the newest posts from profiles the user follows.
 func (s *Store) ListFollowedPosts(userID int64, offset, limit int) ([]*model.Post, error) {
 	offset, limit = pageArgs(offset, limit)
 	rows, err := s.DB().Query(`SELECT `+postCols+postFrom+`
-		JOIN blog_follows bf ON bf.blog_id=p.blog_id AND bf.user_id=?
+		JOIN follows f ON f.followee_id=p.author_id AND f.follower_id=?
 		WHERE p.status='published'
 		ORDER BY COALESCE(NULLIF(p.published_at,''),p.created_at) DESC LIMIT ? OFFSET ?`,
 		userID, limit, offset)
@@ -494,11 +424,11 @@ func (s *Store) ListFollowedPosts(userID int64, offset, limit int) ([]*model.Pos
 	return out, nil
 }
 
-// CountFollowedPosts counts posts from blogs the user follows.
+// CountFollowedPosts counts posts from profiles the user follows.
 func (s *Store) CountFollowedPosts(userID int64) (int, error) {
 	var n int
 	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts p
-		JOIN blog_follows bf ON bf.blog_id=p.blog_id AND bf.user_id=?
+		JOIN follows f ON f.followee_id=p.author_id AND f.follower_id=?
 		WHERE p.status='published'`, userID).Scan(&n)
 	return n, err
 }
@@ -512,13 +442,13 @@ func (s *Store) PublishedYearsForBlog(blogID int64) ([]map[string]any, error) {
 	return s.publishedYears(blogID)
 }
 
-func (s *Store) publishedYears(blogID int64) ([]map[string]any, error) {
+func (s *Store) publishedYears(profileID int64) ([]map[string]any, error) {
 	q := `SELECT substr(published_at,1,4) AS y, COUNT(*) FROM posts
 		WHERE status='published' AND published_at<>''`
 	var args []any
-	if blogID > 0 {
-		q += ` AND blog_id=?`
-		args = append(args, blogID)
+	if profileID > 0 {
+		q += ` AND author_id=?`
+		args = append(args, profileID)
 	}
 	q += ` GROUP BY y ORDER BY y DESC`
 	rows, err := s.DB().Query(q, args...)
@@ -692,13 +622,13 @@ func (s *Store) ListTags(limit int) ([]map[string]any, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) PostsByTag(blogID int64, tagSlug string, offset, limit int) ([]*model.Post, error) {
+func (s *Store) PostsByTag(profileID int64, tagSlug string, offset, limit int) ([]*model.Post, error) {
 	offset, limit = pageArgs(offset, limit)
 	args := []any{tagSlug}
 	cond := ""
-	if blogID > 0 {
-		cond = " AND p.blog_id=?"
-		args = append(args, blogID)
+	if profileID > 0 {
+		cond = " AND p.author_id=?"
+		args = append(args, profileID)
 	}
 	args = append(args, limit, offset)
 	rows, err := s.DB().Query(`SELECT `+postCols+postFrom+`
@@ -726,21 +656,22 @@ func (s *Store) PostsByTag(blogID int64, tagSlug string, offset, limit int) ([]*
 	return out, nil
 }
 
-// RelatedPosts returns published posts in the same blog that share tags with
-// postID, most shared tags first, so article pages link to sibling content.
-func (s *Store) RelatedPosts(blogID, postID int64, limit int) ([]*model.Post, error) {
+// RelatedPosts returns published posts by the same author that share tags
+// with postID, most shared tags first, so article pages link to sibling
+// content.
+func (s *Store) RelatedPosts(profileID, postID int64, limit int) ([]*model.Post, error) {
 	if limit <= 0 || limit > 10 {
 		limit = 4
 	}
 	rows, err := s.DB().Query(`SELECT `+postCols+postFrom+`
 		JOIN post_tags pt ON pt.post_id=p.id
 		JOIN tags t ON t.id=pt.tag_id
-		WHERE p.blog_id=? AND p.status='published' AND p.id<>?
+		WHERE p.author_id=? AND p.status='published' AND p.id<>?
 			AND t.id IN (SELECT tag_id FROM post_tags WHERE post_id=?)
 		GROUP BY p.id
 		ORDER BY COUNT(DISTINCT t.id) DESC,
 			COALESCE(NULLIF(p.published_at,''),p.created_at) DESC, p.id DESC
-		LIMIT ?`, blogID, postID, postID, limit)
+		LIMIT ?`, profileID, postID, postID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -762,9 +693,10 @@ func (s *Store) RelatedPosts(blogID, postID int64, limit int) ([]*model.Post, er
 	return out, nil
 }
 
-// AdjacentPosts returns the published neighbours of a post in its blog:
-// older is the previous post, newer the next one. Missing neighbours are nil.
-func (s *Store) AdjacentPosts(blogID int64, publishedAt string, id int64) (older, newer *model.Post, err error) {
+// AdjacentPosts returns the published neighbours of a post by the same
+// author: older is the previous post, newer the next one. Missing
+// neighbours are nil.
+func (s *Store) AdjacentPosts(profileID int64, publishedAt string, id int64) (older, newer *model.Post, err error) {
 	const key = `COALESCE(NULLIF(p.published_at,''),p.created_at)`
 	scan := func(q string, args ...any) (*model.Post, error) {
 		p, err := scanPost(s.DB().QueryRow(q, args...))
@@ -774,29 +706,29 @@ func (s *Store) AdjacentPosts(blogID int64, publishedAt string, id int64) (older
 		return p, err
 	}
 	older, err = scan(`SELECT `+postCols+postFrom+`
-		WHERE p.blog_id=? AND p.status='published' AND p.id<>?
+		WHERE p.author_id=? AND p.status='published' AND p.id<>?
 			AND (`+key+` < ? OR (`+key+` = ? AND p.id < ?))
-		ORDER BY `+key+` DESC, p.id DESC LIMIT 1`, blogID, id, publishedAt, publishedAt, id)
+		ORDER BY `+key+` DESC, p.id DESC LIMIT 1`, profileID, id, publishedAt, publishedAt, id)
 	if err != nil {
 		return nil, nil, err
 	}
 	newer, err = scan(`SELECT `+postCols+postFrom+`
-		WHERE p.blog_id=? AND p.status='published' AND p.id<>?
+		WHERE p.author_id=? AND p.status='published' AND p.id<>?
 			AND (`+key+` > ? OR (`+key+` = ? AND p.id > ?))
-		ORDER BY `+key+` ASC, p.id ASC LIMIT 1`, blogID, id, publishedAt, publishedAt, id)
+		ORDER BY `+key+` ASC, p.id ASC LIMIT 1`, profileID, id, publishedAt, publishedAt, id)
 	if err != nil {
 		return nil, nil, err
 	}
 	return older, newer, nil
 }
 
-func (s *Store) CountPostsByTag(blogID int64, tagSlug string) (int, error) {
+func (s *Store) CountPostsByTag(profileID int64, tagSlug string) (int, error) {
 	var n int
 	args := []any{tagSlug}
 	cond := ""
-	if blogID > 0 {
-		cond = " AND p.blog_id=?"
-		args = append(args, blogID)
+	if profileID > 0 {
+		cond = " AND p.author_id=?"
+		args = append(args, profileID)
 	}
 	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts p JOIN post_tags pt ON pt.post_id=p.id
 		JOIN tags t ON t.id=pt.tag_id WHERE t.slug=? AND p.status='published'`+cond, args...).Scan(&n)
@@ -848,14 +780,14 @@ func (s *Store) Search(q string, limit int) ([]SearchResult, error) {
 }
 
 // SearchBlog runs the same search restricted to a single blog.
-func (s *Store) SearchBlog(q string, blogID int64, limit int) ([]SearchResult, error) {
-	out, _, err := s.SearchPage(q, blogID, limit, 0)
+func (s *Store) SearchBlog(q string, profileID int64, limit int) ([]SearchResult, error) {
+	out, _, err := s.SearchPage(q, profileID, limit, 0)
 	return out, err
 }
 
 // SearchPage returns one page of matches together with the total number of
 // matches, so handlers can render pagination without a second query.
-func (s *Store) SearchPage(q string, blogID int64, limit, offset int) ([]SearchResult, int, error) {
+func (s *Store) SearchPage(q string, profileID int64, limit, offset int) ([]SearchResult, int, error) {
 	q = NormalizeSearchQuery(q)
 	if q == "" {
 		return nil, 0, nil
@@ -867,8 +799,8 @@ func (s *Store) SearchPage(q string, blogID int64, limit, offset int) ([]SearchR
 		offset = 0
 	}
 	blogCond := ""
-	if blogID > 0 {
-		blogCond = " AND p.blog_id=?"
+	if profileID > 0 {
+		blogCond = " AND p.author_id=?"
 	}
 	tokens := strings.Fields(q)
 	useFTS := true
@@ -884,8 +816,8 @@ func (s *Store) SearchPage(q string, blogID int64, limit, offset int) ([]SearchR
 			phrases = append(phrases, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
 		}
 		match := strings.Join(phrases, " AND ")
-		if total, err := s.countFTS(match, blogID); err == nil {
-			out, err := s.selectFTS(match, blogID, blogCond, limit, offset)
+		if total, err := s.countFTS(match, profileID); err == nil {
+			out, err := s.selectFTS(match, profileID, blogCond, limit, offset)
 			if err == nil {
 				return out, total, nil
 			}
@@ -894,23 +826,23 @@ func (s *Store) SearchPage(q string, blogID int64, limit, offset int) ([]SearchR
 	}
 
 	like := "%" + escapeLike(q) + "%"
-	total, err := s.countLike(like, blogID)
+	total, err := s.countLike(like, profileID)
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err := s.selectLike(q, like, blogID, blogCond, limit, offset)
+	out, err := s.selectLike(q, like, profileID, blogCond, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-func (s *Store) countFTS(match string, blogID int64) (int, error) {
+func (s *Store) countFTS(match string, profileID int64) (int, error) {
 	args := []any{match}
 	cond := ""
-	if blogID > 0 {
-		cond = " AND p.blog_id=?"
-		args = append(args, blogID)
+	if profileID > 0 {
+		cond = " AND p.author_id=?"
+		args = append(args, profileID)
 	}
 	var n int
 	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts_fts
@@ -919,10 +851,10 @@ func (s *Store) countFTS(match string, blogID int64) (int, error) {
 	return n, err
 }
 
-func (s *Store) selectFTS(match string, blogID int64, blogCond string, limit, offset int) ([]SearchResult, error) {
+func (s *Store) selectFTS(match string, profileID int64, blogCond string, limit, offset int) ([]SearchResult, error) {
 	args := []any{match}
-	if blogID > 0 {
-		args = append(args, blogID)
+	if profileID > 0 {
+		args = append(args, profileID)
 	}
 	args = append(args, limit, offset)
 	rows, err := s.DB().Query(`SELECT `+postCols+`,`+ftsSnippet+postFrom+`
@@ -938,13 +870,14 @@ func (s *Store) selectFTS(match string, blogID int64, blogCond string, limit, of
 		var p model.Post
 		var pinned int
 		var snip string
-		err := rows.Scan(&p.ID, &p.BlogID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
+		err := rows.Scan(&p.ID, &p.AuthorID, &p.Slug, &p.Title, &p.Summary,
 			&p.ContentMD, &p.ContentHTML, &p.ContentText, &p.Status, &pinned,
 			&p.PublishedAt, &p.ScheduledAt, &p.CreatedAt, &p.UpdatedAt, &p.APID, &p.APDeliveredAt,
 			&p.BlogAlias, &p.BlogTitle, &p.AuthorName, &p.Comments, &snip)
 		if err != nil {
 			return nil, err
 		}
+		p.BlogID = p.AuthorID
 		p.Pinned = pinned == 1
 		out = append(out, SearchResult{Post: &p, Snippet: snip})
 	}
@@ -959,12 +892,12 @@ func (s *Store) selectFTS(match string, blogID int64, blogCond string, limit, of
 	return out, nil
 }
 
-func (s *Store) countLike(like string, blogID int64) (int, error) {
+func (s *Store) countLike(like string, profileID int64) (int, error) {
 	args := []any{like, like}
 	cond := ""
-	if blogID > 0 {
-		cond = " AND p.blog_id=?"
-		args = append(args, blogID)
+	if profileID > 0 {
+		cond = " AND p.author_id=?"
+		args = append(args, profileID)
 	}
 	var n int
 	err := s.DB().QueryRow(`SELECT COUNT(*) FROM posts p
@@ -973,10 +906,10 @@ func (s *Store) countLike(like string, blogID int64) (int, error) {
 	return n, err
 }
 
-func (s *Store) selectLike(q, like string, blogID int64, blogCond string, limit, offset int) ([]SearchResult, error) {
+func (s *Store) selectLike(q, like string, profileID int64, blogCond string, limit, offset int) ([]SearchResult, error) {
 	args := []any{like, like}
-	if blogID > 0 {
-		args = append(args, blogID)
+	if profileID > 0 {
+		args = append(args, profileID)
 	}
 	args = append(args, limit, offset)
 	rows, err := s.DB().Query(`SELECT `+postCols+postFrom+`
@@ -1141,8 +1074,8 @@ func (s *Store) ListComments(status string, offset, limit int) ([]*model.Comment
 		args = append(args, status)
 	}
 	args = append(args, limit, offset)
-	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.alias
-		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
+	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.username
+		FROM comments c JOIN posts p ON p.id=c.post_id JOIN users b ON b.id=p.author_id
 		WHERE `+where+` ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1184,8 +1117,8 @@ func (s *Store) ListCommentsByAuthor(authorID int64, status string, offset, limi
 		args = append(args, status)
 	}
 	args = append(args, limit, offset)
-	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.alias
-		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
+	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.username
+		FROM comments c JOIN posts p ON p.id=c.post_id JOIN users b ON b.id=p.author_id
 		WHERE `+where+` ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1232,8 +1165,8 @@ func (s *Store) RecentComments(limit int) ([]*model.Comment, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
-	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.alias
-		FROM comments c JOIN posts p ON p.id=c.post_id JOIN blogs b ON b.id=p.blog_id
+	rows, err := s.DB().Query(`SELECT `+commentCols+`,p.title,p.slug,p.published_at,p.created_at,b.username
+		FROM comments c JOIN posts p ON p.id=c.post_id JOIN users b ON b.id=p.author_id
 		WHERE c.status='approved' ORDER BY c.created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -1264,7 +1197,7 @@ func (s *Store) ParentBelongsToPost(parentID, postID int64) bool {
 
 func (s *Store) CountAll(table string) (int, error) {
 	switch table {
-	case "posts", "comments", "users", "blogs", "subscribers", "media", "newsletters":
+	case "posts", "comments", "users", "follows", "subscribers", "media", "newsletters":
 	default:
 		return 0, fmt.Errorf("invalid table %q", table)
 	}

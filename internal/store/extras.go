@@ -326,27 +326,28 @@ func (s *Store) DeleteMedia(id int64) (*model.Media, error) {
 
 // ---------- follows ----------
 
-// FollowBlog subscribes a user to a blog's new posts.
-func (s *Store) FollowBlog(userID, blogID int64) error {
-	_, err := s.DB().Exec(`INSERT OR IGNORE INTO blog_follows(user_id,blog_id,created_at)
-		VALUES(?,?,?)`, userID, blogID, nowRFC())
+// FollowBlog subscribes a user to a profile's new posts. The target profile
+// id is the account id (accounts and blogs are merged).
+func (s *Store) FollowBlog(userID, profileID int64) error {
+	_, err := s.DB().Exec(`INSERT OR IGNORE INTO follows(follower_id,followee_id,created_at)
+		VALUES(?,?,?)`, userID, profileID, nowRFC())
 	return err
 }
 
-func (s *Store) UnfollowBlog(userID, blogID int64) error {
-	_, err := s.DB().Exec(`DELETE FROM blog_follows WHERE user_id=? AND blog_id=?`, userID, blogID)
+func (s *Store) UnfollowBlog(userID, profileID int64) error {
+	_, err := s.DB().Exec(`DELETE FROM follows WHERE follower_id=? AND followee_id=?`, userID, profileID)
 	return err
 }
 
-func (s *Store) IsFollowing(userID, blogID int64) (bool, error) {
+func (s *Store) IsFollowing(userID, profileID int64) (bool, error) {
 	var n int
-	err := s.DB().QueryRow(`SELECT COUNT(*) FROM blog_follows WHERE user_id=? AND blog_id=?`,
-		userID, blogID).Scan(&n)
+	err := s.DB().QueryRow(`SELECT COUNT(*) FROM follows WHERE follower_id=? AND followee_id=?`,
+		userID, profileID).Scan(&n)
 	return n > 0, err
 }
 
 func (s *Store) FollowedBlogIDs(userID int64) ([]int64, error) {
-	rows, err := s.DB().Query(`SELECT blog_id FROM blog_follows WHERE user_id=? ORDER BY created_at DESC`, userID)
+	rows, err := s.DB().Query(`SELECT followee_id FROM follows WHERE follower_id=? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -362,17 +363,17 @@ func (s *Store) FollowedBlogIDs(userID int64) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// ListFollowedBlogs returns the blogs a user follows, newest follow first.
+// ListFollowedBlogs returns the profiles a user follows, newest follow first.
 func (s *Store) ListFollowedBlogs(userID int64) ([]*model.Blog, error) {
-	rows, err := s.DB().Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
-		JOIN blog_follows f ON f.blog_id=b.id WHERE f.user_id=? ORDER BY f.created_at DESC`, userID)
+	rows, err := s.DB().Query(`SELECT `+userCols+` FROM users u
+		JOIN follows f ON f.followee_id=u.id WHERE f.follower_id=? ORDER BY f.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*model.Blog
 	for rows.Next() {
-		b, err := scanBlog(rows)
+		b, err := scanUser(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -381,23 +382,23 @@ func (s *Store) ListFollowedBlogs(userID int64) ([]*model.Blog, error) {
 	return out, rows.Err()
 }
 
-// ListPopularBlogs ranks blogs by local followers, then published posts.
+// ListPopularBlogs ranks profiles by local followers, then published posts.
 func (s *Store) ListPopularBlogs(limit int) ([]*model.Blog, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 6
 	}
-	rows, err := s.DB().Query(`SELECT `+blogCols+` FROM blogs b JOIN users u ON u.id=b.owner_id
-		WHERE EXISTS (SELECT 1 FROM posts p WHERE p.blog_id=b.id AND p.status='published')
-		ORDER BY (SELECT COUNT(*) FROM blog_follows f WHERE f.blog_id=b.id) DESC,
-			(SELECT COUNT(*) FROM posts p WHERE p.blog_id=b.id AND p.status='published') DESC,
-			b.id LIMIT ?`, limit)
+	rows, err := s.DB().Query(`SELECT `+userCols+` FROM users u
+		WHERE EXISTS (SELECT 1 FROM posts p WHERE p.author_id=u.id AND p.status='published')
+		ORDER BY (SELECT COUNT(*) FROM follows f WHERE f.followee_id=u.id) DESC,
+			(SELECT COUNT(*) FROM posts p WHERE p.author_id=u.id AND p.status='published') DESC,
+			u.id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*model.Blog
 	for rows.Next() {
-		b, err := scanBlog(rows)
+		b, err := scanUser(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -409,16 +410,16 @@ func (s *Store) ListPopularBlogs(limit int) ([]*model.Blog, error) {
 // ---------- ActivityPub ----------
 
 func (s *Store) SaveFollower(f *model.Follower) error {
-	_, err := s.DB().Exec(`INSERT INTO ap_followers(blog_id,actor_id,inbox,shared_inbox,follow_id,created_at)
+	_, err := s.DB().Exec(`INSERT INTO ap_followers(user_id,actor_id,inbox,shared_inbox,follow_id,created_at)
 		VALUES(?,?,?,?,?,?)
-		ON CONFLICT(blog_id,actor_id) DO UPDATE SET inbox=excluded.inbox,
+		ON CONFLICT(user_id,actor_id) DO UPDATE SET inbox=excluded.inbox,
 		shared_inbox=excluded.shared_inbox, follow_id=excluded.follow_id`,
 		f.BlogID, f.ActorID, f.Inbox, f.SharedInbox, f.FollowID, nowRFC())
 	return err
 }
 
 func (s *Store) DeleteFollower(blogID int64, actorID string) error {
-	_, err := s.DB().Exec(`DELETE FROM ap_followers WHERE blog_id=? AND actor_id=?`, blogID, actorID)
+	_, err := s.DB().Exec(`DELETE FROM ap_followers WHERE user_id=? AND actor_id=?`, blogID, actorID)
 	return err
 }
 
@@ -428,8 +429,8 @@ func (s *Store) DeleteFollowerEverywhere(actorID string) error {
 }
 
 func (s *Store) Followers(blogID int64) ([]*model.Follower, error) {
-	rows, err := s.DB().Query(`SELECT id,blog_id,actor_id,inbox,shared_inbox,follow_id,created_at
-		FROM ap_followers WHERE blog_id=? ORDER BY id`, blogID)
+	rows, err := s.DB().Query(`SELECT id,user_id,actor_id,inbox,shared_inbox,follow_id,created_at
+		FROM ap_followers WHERE user_id=? ORDER BY id`, blogID)
 	if err != nil {
 		return nil, err
 	}
@@ -448,13 +449,13 @@ func (s *Store) Followers(blogID int64) ([]*model.Follower, error) {
 func (s *Store) CountFollowers(blogID int64) (int, error) {
 	var n int
 	err := s.DB().QueryRow(`SELECT
-		(SELECT COUNT(*) FROM ap_followers WHERE blog_id=?) +
-		(SELECT COUNT(*) FROM blog_follows WHERE blog_id=?)`, blogID, blogID).Scan(&n)
+		(SELECT COUNT(*) FROM ap_followers WHERE user_id=?) +
+		(SELECT COUNT(*) FROM follows WHERE followee_id=?)`, blogID, blogID).Scan(&n)
 	return n, err
 }
 
 func (s *Store) EnqueueDelivery(blogID int64, inbox, activity string) error {
-	_, err := s.DB().Exec(`INSERT INTO ap_queue(blog_id,inbox,activity,attempts,next_at,created_at)
+	_, err := s.DB().Exec(`INSERT INTO ap_queue(user_id,inbox,activity,attempts,next_at,created_at)
 		VALUES(?,?,?,0,?,?)`, blogID, inbox, activity, nowRFC(), nowRFC())
 	return err
 }
@@ -463,7 +464,7 @@ func (s *Store) DueDeliveries(limit int) ([]*model.Delivery, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.DB().Query(`SELECT id,blog_id,inbox,activity,attempts,next_at,last_error
+	rows, err := s.DB().Query(`SELECT id,user_id,inbox,activity,attempts,next_at,last_error
 		FROM ap_queue WHERE next_at <= ? ORDER BY id LIMIT ?`, nowRFC(), limit)
 	if err != nil {
 		return nil, err
@@ -493,7 +494,7 @@ func (s *Store) RetryDelivery(id int64, attempts int, lastErr string, delay time
 
 // LogInbox stores an inbound activity and reports whether it was new.
 func (s *Store) LogInbox(blogID int64, activityID, actorID, typ, payload string) (bool, error) {
-	res, err := s.DB().Exec(`INSERT OR IGNORE INTO ap_inbox(blog_id,activity_id,actor_id,type,payload,created_at)
+	res, err := s.DB().Exec(`INSERT OR IGNORE INTO ap_inbox(user_id,activity_id,actor_id,type,payload,created_at)
 		VALUES(?,?,?,?,?,?)`, blogID, activityID, actorID, typ, payload, nowRFC())
 	if err != nil {
 		return false, err

@@ -19,16 +19,46 @@
 <div class="admin-grid-2">
   <section class="panel">
     <h2>{{t "admin.profile"}}</h2>
+    <p class="muted small"><a href="/{{.User.Username}}/" target="_blank" rel="noopener">/{{.User.Username}}/ ↗</a></p>
     <form method="post" action="{{$base}}/profile" class="stack">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <label>{{t "auth.display_name"}}<input type="text" name="display_name" value="{{.User.DisplayName}}" required maxlength="80"></label>
-      <label>{{t "common.email"}}<input type="email" name="email" value="{{.User.Email}}" required></label>
-      <label>{{t "common.language"}}
-        <select name="language">
-          <option value="zh-CN" {{if eq .User.Language "zh-CN"}}selected{{end}}>简体中文</option>
-          <option value="en" {{if eq .User.Language "en"}}selected{{end}}>English</option>
-        </select>
+      <input type="hidden" name="settings_form" value="1">
+      <div class="form-grid">
+        <label>{{t "auth.display_name"}}<input type="text" name="display_name" value="{{.User.DisplayName}}" required maxlength="80"></label>
+        <label>{{t "common.email"}}<input type="email" name="email" value="{{.User.Email}}" required></label>
+        <label>{{t "common.language"}}
+          <select name="language">
+            <option value="zh-CN" {{if eq .User.Language "zh-CN"}}selected{{end}}>简体中文</option>
+            <option value="en" {{if eq .User.Language "en"}}selected{{end}}>English</option>
+          </select>
+        </label>
+        <label>{{t "admin.blog_theme"}}
+          <select name="theme">
+            <option value="default" {{if eq .User.Theme "default"}}selected{{end}}>Default</option>
+            <option value="paper" {{if eq .User.Theme "paper"}}selected{{end}}>Paper</option>
+            <option value="dark" {{if eq .User.Theme "dark"}}selected{{end}}>Dark</option>
+            <option value="mono" {{if eq .User.Theme "mono"}}selected{{end}}>Mono</option>
+            <option value="painkiller" {{if eq .User.Theme "painkiller"}}selected{{end}}>Painkiller</option>
+          </select>
+        </label>
+      </div>
+      <label>{{t "common.summary"}}<input type="text" name="description" value="{{.User.Description}}" maxlength="500"></label>
+      <label class="checkline"><input type="checkbox" name="ap_enabled" value="1" {{if .User.APEnabled}}checked{{end}}> {{t "blog.follow"}} (ActivityPub)</label>
+      <p class="muted small">{{t "admin.theme_hint"}}</p>
+      <label>{{t "admin.custom_css"}}
+        <textarea name="custom_css" rows="8" placeholder="{{t "admin.custom_css_placeholder"}}">{{.User.CustomCSS}}</textarea>
       </label>
+      <div class="form-row">
+        <button class="btn btn-sm" type="button" data-fill-theme-css
+                data-confirm-text="{{t "admin.theme_css_overwrite"}}"
+                data-fail-text="{{t "admin.theme_css_load_failed"}}">{{t "admin.load_theme_css"}}</button>
+        <a class="btn btn-sm btn-ghost" data-theme-css-link href="/themes/{{.User.Theme}}.css" target="_blank" rel="noopener">{{t "admin.view_theme_css"}}</a>
+      </div>
+      <div class="stack">
+        <label class="checkline"><input type="checkbox" name="comments_enabled" value="1" {{if .User.CommentsEnabled}}checked{{end}}> {{t "admin.comments_enabled"}}<input type="hidden" name="comments_enabled" value="0"></label>
+        <label class="checkline"><input type="checkbox" name="comments_guest" value="1" {{if .User.CommentsGuest}}checked{{end}}> {{t "admin.comments_guest"}}<input type="hidden" name="comments_guest" value="0"></label>
+        <label class="checkline"><input type="checkbox" name="comments_moderation" value="1" {{if .User.CommentsModeration}}checked{{end}}> {{t "admin.comments_moderation"}}<input type="hidden" name="comments_moderation" value="0"></label>
+      </div>
       <button class="btn" type="submit">{{t "common.save"}}</button>
     </form>
   </section>

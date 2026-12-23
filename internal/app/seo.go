@@ -86,11 +86,11 @@ func (a *App) siteStructuredData() template.JS {
 }
 
 func (a *App) blogStructuredData(b *model.Blog, posts []*model.Post) template.JS {
-	blogURL := a.abs("/" + b.Alias + "/")
+	blogURL := a.abs("/" + b.Username + "/")
 	graph := []any{map[string]any{
 		"@type":       "Blog",
 		"@id":         blogURL + "#blog",
-		"name":        b.Title,
+		"name":        b.Name(),
 		"description": b.Description,
 		"url":         blogURL,
 		"inLanguage":  a.contentLang(b),
@@ -122,8 +122,8 @@ func (a *App) blogStructuredData(b *model.Blog, posts []*model.Post) template.JS
 // guarded by the page's CSP hash.
 func (a *App) postStructuredData(b *model.Blog, p *model.Post, image string) template.JS {
 	pageURL := a.abs(p.Path())
-	blogURL := a.abs("/" + b.Alias + "/")
-	author := b.Title
+	blogURL := a.abs("/" + b.Username + "/")
+	author := b.Name()
 	if author == "" {
 		author = p.AuthorName
 	}
@@ -148,12 +148,12 @@ func (a *App) postStructuredData(b *model.Blog, p *model.Post, image string) tem
 		"author":           map[string]any{"@type": "Person", "name": author, "url": blogURL},
 		"publisher":        a.publisherNode(),
 		"isPartOf": map[string]any{
-			"@type": "Blog", "@id": blogURL + "#blog", "name": b.Title, "url": blogURL,
+			"@type": "Blog", "@id": blogURL + "#blog", "name": b.Name(), "url": blogURL,
 		},
 		"inLanguage": a.contentLang(b),
 	}
-	if b.Title != "" {
-		article["articleSection"] = b.Title
+	if b.Name() != "" {
+		article["articleSection"] = b.Name()
 	}
 	if image != "" {
 		article["image"] = image
@@ -169,7 +169,7 @@ func (a *App) postStructuredData(b *model.Blog, p *model.Post, image string) tem
 		"@id":   pageURL + "#breadcrumb",
 		"itemListElement": []any{
 			map[string]any{"@type": "ListItem", "position": 1, "name": a.siteName(), "item": a.abs("/")},
-			map[string]any{"@type": "ListItem", "position": 2, "name": b.Title, "item": blogURL},
+			map[string]any{"@type": "ListItem", "position": 2, "name": b.Name(), "item": blogURL},
 			map[string]any{"@type": "ListItem", "position": 3, "name": p.Title, "item": pageURL},
 		},
 	}
@@ -196,7 +196,7 @@ func (a *App) llmsTxt(w http.ResponseWriter, r *http.Request) {
 	if len(blogs) > 0 {
 		b.WriteString("## 博客\n\n")
 		for _, bl := range blogs {
-			fmt.Fprintf(&b, "- [%s](%s)", bl.Title, a.abs("/"+bl.Alias+"/"))
+			fmt.Fprintf(&b, "- [%s](%s)", bl.Name(), a.abs("/"+bl.Username+"/"))
 			if desc := strings.TrimSpace(bl.Description); desc != "" {
 				fmt.Fprintf(&b, "：%s", desc)
 			}
@@ -234,7 +234,7 @@ func (a *App) llmsTxt(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("## 订阅与接口\n\n")
 	fmt.Fprintf(&b, "- [全站 RSS](%s)\n", a.abs("/feed.xml"))
 	for _, bl := range blogs {
-		fmt.Fprintf(&b, "- [%s RSS](%s)\n", bl.Title, a.abs("/"+bl.Alias+"/feed.xml"))
+		fmt.Fprintf(&b, "- [%s RSS](%s)\n", bl.Name(), a.abs("/"+bl.Username+"/feed.xml"))
 	}
 	fmt.Fprintf(&b, "- [站点地图](%s)\n", a.abs("/sitemap.xml"))
 	fmt.Fprintf(&b, "- [首页](%s)\n", a.abs("/"))

@@ -16,38 +16,24 @@ CREATE TABLE IF NOT EXISTS users (
     status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
     language       TEXT NOT NULL DEFAULT '',
     email_verified INTEGER NOT NULL DEFAULT 0,
-    can_create_blogs INTEGER NOT NULL DEFAULT 0,
-    max_blogs      INTEGER NOT NULL DEFAULT 1,
     created_by_admin INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
-    last_login_at  TEXT NOT NULL DEFAULT ''
+    last_login_at  TEXT NOT NULL DEFAULT '',
+    description    TEXT NOT NULL DEFAULT '',
+    theme          TEXT NOT NULL DEFAULT 'default',
+    custom_css     TEXT NOT NULL DEFAULT '',
+    ap_enabled     INTEGER NOT NULL DEFAULT 1,
+    ap_private_key TEXT NOT NULL DEFAULT '',
+    ap_public_key  TEXT NOT NULL DEFAULT '',
+    comments_enabled    INTEGER NOT NULL DEFAULT 1,
+    comments_guest      INTEGER NOT NULL DEFAULT 0,
+    comments_moderation INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS users_role ON users(role);
 
-CREATE TABLE IF NOT EXISTS blogs (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    owner_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    alias           TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    title           TEXT NOT NULL,
-    description     TEXT NOT NULL DEFAULT '',
-    theme           TEXT NOT NULL DEFAULT 'default',
-    custom_css      TEXT NOT NULL DEFAULT '',
-    language        TEXT NOT NULL DEFAULT '',
-    ap_enabled      INTEGER NOT NULL DEFAULT 1,
-    ap_private_key  TEXT NOT NULL DEFAULT '',
-    ap_public_key   TEXT NOT NULL DEFAULT '',
-    comments_enabled    INTEGER NOT NULL DEFAULT 1,
-    comments_guest      INTEGER NOT NULL DEFAULT 0,
-    comments_moderation INTEGER NOT NULL DEFAULT 1,
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS blogs_owner ON blogs(owner_id);
-
 CREATE TABLE IF NOT EXISTS posts (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    blog_id         INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
     author_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     slug            TEXT NOT NULL,
     title           TEXT NOT NULL,
@@ -63,10 +49,10 @@ CREATE TABLE IF NOT EXISTS posts (
     updated_at      TEXT NOT NULL,
     ap_id           TEXT NOT NULL DEFAULT '',
     ap_delivered_at TEXT NOT NULL DEFAULT '',
-    UNIQUE (blog_id, slug)
+    UNIQUE (author_id, slug)
 );
 CREATE INDEX IF NOT EXISTS posts_feed ON posts(status, published_at DESC);
-CREATE INDEX IF NOT EXISTS posts_blog_feed ON posts(blog_id, status, published_at DESC);
+CREATE INDEX IF NOT EXISTS posts_author_feed ON posts(author_id, status, published_at DESC);
 CREATE INDEX IF NOT EXISTS posts_author ON posts(author_id);
 CREATE INDEX IF NOT EXISTS posts_scheduled ON posts(scheduled_at)
     WHERE status='draft' AND scheduled_at <> '';
@@ -76,11 +62,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS posts_ap_id ON posts(ap_id) WHERE ap_id <> '';
 -- Historical slugs resolve old article links after a rename with a 301.
 CREATE TABLE IF NOT EXISTS post_slugs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    blog_id    INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
     slug       TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    UNIQUE (blog_id, slug)
+    UNIQUE (user_id, slug)
 );
 CREATE INDEX IF NOT EXISTS post_slugs_post ON post_slugs(post_id);
 
@@ -203,29 +189,29 @@ CREATE TABLE IF NOT EXISTS media (
 CREATE INDEX IF NOT EXISTS media_created ON media(created_at DESC);
 CREATE INDEX IF NOT EXISTS media_uploader ON media(uploader_id, created_at DESC);
 
-CREATE TABLE IF NOT EXISTS blog_follows (
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    blog_id    INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, blog_id)
+CREATE TABLE IF NOT EXISTS follows (
+    follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (follower_id, followee_id)
 );
-CREATE INDEX IF NOT EXISTS blog_follows_blog ON blog_follows(blog_id);
+CREATE INDEX IF NOT EXISTS follows_followee ON follows(followee_id);
 
 CREATE TABLE IF NOT EXISTS ap_followers (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    blog_id      INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     actor_id     TEXT NOT NULL,
     inbox        TEXT NOT NULL,
     shared_inbox TEXT NOT NULL DEFAULT '',
     follow_id    TEXT NOT NULL DEFAULT '',
     created_at   TEXT NOT NULL,
-    UNIQUE (blog_id, actor_id)
+    UNIQUE (user_id, actor_id)
 );
-CREATE INDEX IF NOT EXISTS ap_followers_blog ON ap_followers(blog_id);
+CREATE INDEX IF NOT EXISTS ap_followers_user ON ap_followers(user_id);
 
 CREATE TABLE IF NOT EXISTS ap_queue (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    blog_id    INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     inbox      TEXT NOT NULL,
     activity   TEXT NOT NULL,
     attempts   INTEGER NOT NULL DEFAULT 0,
@@ -237,14 +223,14 @@ CREATE INDEX IF NOT EXISTS ap_queue_due ON ap_queue(next_at);
 
 CREATE TABLE IF NOT EXISTS ap_inbox (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    blog_id     INTEGER NOT NULL REFERENCES blogs(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     activity_id TEXT NOT NULL DEFAULT '',
     actor_id    TEXT NOT NULL DEFAULT '',
     type        TEXT NOT NULL DEFAULT '',
     payload     TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ap_inbox_activity ON ap_inbox(blog_id, activity_id) WHERE activity_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS ap_inbox_activity ON ap_inbox(user_id, activity_id) WHERE activity_id <> '';
 CREATE INDEX IF NOT EXISTS ap_inbox_created ON ap_inbox(created_at DESC);
 
 -- Full-text search. Trigram tokenisation gives substring matching for CJK,

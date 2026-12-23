@@ -415,14 +415,11 @@ func writeDrillConfig(t *testing.T, path string, cfg config.Config) {
 func seedBaseContent(t *testing.T, database *sql.DB, cfg config.Config) {
 	t.Helper()
 	stmts := []string{
-		`INSERT INTO users(username,email,password_hash,display_name,created_at,updated_at)
-		 VALUES('alice','alice@example.com','$2a$10$dummyhash','Alice','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
-		`INSERT INTO blogs(owner_id,alias,title,ap_private_key,ap_public_key,created_at,updated_at)
-		 SELECT id,'alice','Alice Blog','private-key-v1','public-key-v1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
+		`INSERT INTO users(username,email,password_hash,display_name,ap_enabled,ap_private_key,ap_public_key,created_at,updated_at)
+		 VALUES('alice','alice@example.com','$2a$10$dummyhash','Alice Blog',1,'private-key-v1','public-key-v1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		`INSERT INTO posts(author_id,slug,title,content_md,content_html,content_text,status,published_at,created_at,updated_at)
+		 SELECT id,'hello','Hello','# Hello','<h1>Hello</h1>','Hello','published','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
 		 FROM users WHERE username='alice'`,
-		`INSERT INTO posts(blog_id,author_id,slug,title,content_md,content_html,content_text,status,published_at,created_at,updated_at)
-		 SELECT id,owner_id,'hello','Hello','# Hello','<h1>Hello</h1>','Hello','published','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
-		 FROM blogs WHERE alias='alice'`,
 		`INSERT INTO comments(post_id,author_name,content,status,created_at,updated_at)
 		 SELECT id,'Bob','Nice post','approved','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'
 		 FROM posts WHERE slug='hello'`,
@@ -443,9 +440,9 @@ func addSecondPost(t *testing.T, database *sql.DB, cfg config.Config) {
 	t.Helper()
 	stmts := []string{
 		`UPDATE settings SET value='v2' WHERE key='drill_marker'`,
-		`INSERT INTO posts(blog_id,author_id,slug,title,content_md,content_html,content_text,status,published_at,created_at,updated_at)
-		 SELECT id,owner_id,'second','Second','# Second','<h1>Second</h1>','Second','published','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'
-		 FROM blogs WHERE alias='alice'`,
+		`INSERT INTO posts(author_id,slug,title,content_md,content_html,content_text,status,published_at,created_at,updated_at)
+		 SELECT id,'second','Second','# Second','<h1>Second</h1>','Second','published','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'
+		 FROM users WHERE username='alice'`,
 		`INSERT INTO comments(post_id,author_name,content,status,created_at,updated_at)
 		 SELECT id,'Bob','Second comment','approved','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'
 		 FROM posts WHERE slug='second'`,
@@ -506,7 +503,7 @@ func checkDrillContent(t *testing.T, cfg config.Config, marker string, posts, co
 		}
 	}
 	var privateKey string
-	if err := database.QueryRow(`SELECT ap_private_key FROM blogs WHERE alias='alice'`).Scan(&privateKey); err != nil {
+	if err := database.QueryRow(`SELECT ap_private_key FROM users WHERE username='alice'`).Scan(&privateKey); err != nil {
 		t.Fatal(err)
 	}
 	if privateKey != "private-key-v1" {

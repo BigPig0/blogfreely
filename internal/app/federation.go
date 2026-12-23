@@ -29,7 +29,7 @@ const Version = "0.1.0"
 
 // actorURL keeps WriteFreely's canonical ActivityPub actor path so existing
 // followers keep working after the migration.
-func (a *App) actorURL(b *model.Blog) string { return a.abs("/api/collections/" + b.Alias) }
+func (a *App) actorURL(b *model.Blog) string { return a.abs("/api/collections/" + b.Username) }
 func (a *App) keyID(b *model.Blog) string    { return a.actorURL(b) + "#main-key" }
 
 func writeAP(w http.ResponseWriter, status int, v any) {
@@ -73,11 +73,11 @@ func (a *App) webfinger(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/jrd+json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"subject": "acct:" + b.Alias + "@" + a.host,
-		"aliases": []string{a.actorURL(b), a.abs("/" + b.Alias + "/")},
+		"subject": "acct:" + b.Username + "@" + a.host,
+		"aliases": []string{a.actorURL(b), a.abs("/" + b.Username + "/")},
 		"links": []map[string]string{
 			{"rel": "self", "type": "application/activity+json", "href": a.actorURL(b)},
-			{"rel": "http://webfinger.net/rel/profile-page", "type": "text/html", "href": a.abs("/" + b.Alias + "/")},
+			{"rel": "http://webfinger.net/rel/profile-page", "type": "text/html", "href": a.abs("/" + b.Username + "/")},
 		},
 	})
 }
@@ -126,10 +126,10 @@ func (a *App) actor(w http.ResponseWriter, r *http.Request) {
 		"@context":                  []string{asContext, "https://w3id.org/security/v1"},
 		"id":                        a.actorURL(b),
 		"type":                      "Person",
-		"preferredUsername":         b.Alias,
-		"name":                      b.Title,
+		"preferredUsername":         b.Username,
+		"name":                      b.Name(),
 		"summary":                   b.Description,
-		"url":                       a.abs("/" + b.Alias + "/"),
+		"url":                       a.abs("/" + b.Username + "/"),
 		"inbox":                     a.actorURL(b) + "/inbox",
 		"outbox":                    a.actorURL(b) + "/outbox",
 		"followers":                 a.actorURL(b) + "/followers",
@@ -232,7 +232,7 @@ func (a *App) followingCollection(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) postObjectID(b *model.Blog, p *model.Post) string {
-	return a.abs(fmt.Sprintf("/ap/%s/posts/%d", b.Alias, p.ID))
+	return a.abs(fmt.Sprintf("/ap/%s/posts/%d", b.Username, p.ID))
 }
 
 func (a *App) postObject(b *model.Blog, p *model.Post) map[string]any {
@@ -491,7 +491,7 @@ func (a *App) onPostPublished(r *http.Request, p *model.Post, b *model.Blog, isN
 	}
 	// A published or edited post changes the home page, archive, tag pages
 	// and this blog's pages. Other blogs stay cached.
-	a.invalidateBlogPages(r, b.Alias)
+	a.invalidateBlogPages(r, b.Username)
 	if p.APID == "" {
 		p.APID = a.postObjectID(b, p)
 		_ = a.store.SetPostAPID(p.ID, p.APID)

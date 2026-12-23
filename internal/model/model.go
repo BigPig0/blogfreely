@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-// User is an account. Every user may own one or more blogs.
+// User is an account and also its profile/blog: in the X-style model every
+// account has exactly one profile. Username is the public alias (the URL
+// segment /{username}/) and DisplayName is the profile/blog name shown to
+// readers.
 type User struct {
 	ID             int64
 	Username       string
@@ -19,12 +22,25 @@ type User struct {
 	Status         string // active | disabled
 	Language       string
 	EmailVerified  bool
-	CanCreateBlogs bool
-	MaxBlogs       int
 	CreatedByAdmin bool
 	CreatedAt      string
 	UpdatedAt      string
 	LastLoginAt    string
+
+	// Profile/blog fields (previously stored on a separate blogs row).
+	Description        string
+	Theme              string
+	CustomCSS          string
+	APEnabled          bool
+	APPrivateKey       string
+	APPublicKey        string
+	CommentsEnabled    bool
+	CommentsGuest      bool
+	CommentsModeration bool
+
+	// Joined counters.
+	PostCount int
+	Followers int
 }
 
 func (u *User) IsAdmin() bool { return u != nil && u.Role == "admin" }
@@ -38,39 +54,32 @@ func (u *User) Name() string {
 	return u.Username
 }
 
-// Blog is a collection of posts, and the ActivityPub actor.
-type Blog struct {
-	ID           int64
-	OwnerID      int64
-	Alias        string
-	Title        string
-	Description  string
-	Theme        string
-	CustomCSS    string
-	Language     string
-	APEnabled    bool
-	APPrivateKey string
-	APPublicKey  string
-	CreatedAt    string
-	UpdatedAt    string
-
-	// Per-blog comment switches. CommentsSet distinguishes a new blog whose
-	// explicit switches are all off from one that was not configured yet
-	// (for example a model.Blog literal in older code); CreateBlog applies
-	// the historic defaults when it is false.
-	CommentsEnabled    bool
-	CommentsGuest      bool
-	CommentsModeration bool
-	CommentsSet        bool
-
-	// Joined fields
-	OwnerName  string
-	PostCount  int
-	Followers  int
-	OwnerEmail string
+// Alias, Title and OwnerID keep profile-oriented templates and callers
+// reading like the former separate blog type: alias is the username, title
+// is the nickname/profile name and the owner is the account itself.
+func (u *User) Alias() string {
+	if u == nil {
+		return ""
+	}
+	return u.Username
 }
 
-// Post is a Markdown article in a blog.
+func (u *User) Title() string { return u.Name() }
+
+func (u *User) OwnerID() int64 {
+	if u == nil {
+		return 0
+	}
+	return u.ID
+}
+
+// Blog is a compatibility alias for the former separate blog entity.
+// Accounts and blogs are merged: a Blog is simply the account's profile.
+type Blog = User
+
+// Post is a Markdown article published by one account. BlogID/BlogAlias and
+// BlogTitle are populated from the author's profile for the UI and legacy
+// API payloads; AuthorID is the owning account.
 type Post struct {
 	ID            int64
 	BlogID        int64

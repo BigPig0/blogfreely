@@ -44,7 +44,7 @@ func publishPost(t *testing.T, site *testSite, slug, title string) (*model.Blog,
 		t.Fatal(err)
 	}
 	post.ID = id
-	post.BlogAlias = blog.Alias
+	post.BlogAlias = blog.Username
 	return blog, post
 }
 
@@ -77,7 +77,7 @@ func TestPublicPageIsSharedBetweenVisitors(t *testing.T) {
 	blog, _ := publishPost(t, site, "hello", "Hello")
 
 	client := freshClient()
-	first, body := getWith(t, client, site.server.URL+"/"+blog.Alias+"/", nil)
+	first, body := getWith(t, client, site.server.URL+"/"+blog.Username+"/", nil)
 	if first.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", first.StatusCode)
 	}
@@ -98,7 +98,7 @@ func TestPublicPageIsSharedBetweenVisitors(t *testing.T) {
 		t.Fatal("anonymous public page embeds a CSRF token")
 	}
 
-	second, again := getWith(t, client, site.server.URL+"/"+blog.Alias+"/", nil)
+	second, again := getWith(t, client, site.server.URL+"/"+blog.Username+"/", nil)
 	if got := second.Header.Get("X-Page-Cache"); got != "HIT" {
 		t.Fatalf("second request = %q, want HIT", got)
 	}
@@ -107,7 +107,7 @@ func TestPublicPageIsSharedBetweenVisitors(t *testing.T) {
 	}
 
 	etag := first.Header.Get("ETag")
-	revalidated, _ := getWith(t, client, site.server.URL+"/"+blog.Alias+"/",
+	revalidated, _ := getWith(t, client, site.server.URL+"/"+blog.Username+"/",
 		http.Header{"If-None-Match": {etag}})
 	if revalidated.StatusCode != http.StatusNotModified {
 		t.Fatalf("revalidation = %d, want 304", revalidated.StatusCode)
@@ -123,7 +123,7 @@ func TestSignedInPagesAreNeverCached(t *testing.T) {
 	blog, _ := publishPost(t, site, "hello", "Hello")
 	site.login(t)
 
-	resp, _ := site.get(t, "/"+blog.Alias+"/")
+	resp, _ := site.get(t, "/"+blog.Username+"/")
 	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("signed-in page Cache-Control = %q, want no-store", cc)
 	}
@@ -138,7 +138,7 @@ func TestWritesDropCachedPages(t *testing.T) {
 	blog, _ := publishPost(t, site, "hello", "Hello")
 
 	client := freshClient()
-	path := site.server.URL + "/" + blog.Alias + "/"
+	path := site.server.URL + "/" + blog.Username + "/"
 	if resp, _ := getWith(t, client, path, nil); resp.Header.Get("X-Page-Cache") != "MISS" {
 		t.Fatal("first request was not a miss")
 	}
@@ -312,11 +312,11 @@ func TestPublicCacheKeyNormalisationAndSearchBypass(t *testing.T) {
 	client := freshClient()
 	base := site.server.URL
 
-	first, _ := getWith(t, client, base+"/"+blog.Alias+"/?utm_source=feed&utm_medium=rss", nil)
+	first, _ := getWith(t, client, base+"/"+blog.Username+"/?utm_source=feed&utm_medium=rss", nil)
 	if got := first.Header.Get("X-Page-Cache"); got != "MISS" {
 		t.Fatalf("first request = %q, want MISS", got)
 	}
-	second, _ := getWith(t, client, base+"/"+blog.Alias+"/", nil)
+	second, _ := getWith(t, client, base+"/"+blog.Username+"/", nil)
 	if got := second.Header.Get("X-Page-Cache"); got != "HIT" {
 		t.Fatalf("tracking parameters created a separate cache key: %q", got)
 	}
@@ -348,12 +348,11 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 		t.Fatalf("blogs: %v", err)
 	}
 	blogA := blogs[0]
-	blogB := &model.Blog{OwnerID: user.ID, Alias: "second", Title: "Second", Language: "en"}
-	id, err := site.store.CreateBlog(blogB)
+	memberB := site.createMember(t, "second", "second-password")
+	blogB, err := site.store.BlogByID(memberB.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blogB.ID = id
 	postA := &model.Post{
 		BlogID: blogA.ID, AuthorID: user.ID, Slug: "a-post", Title: "A",
 		ContentHTML: "<p>a</p>", ContentText: "a", Status: "published",
@@ -364,9 +363,9 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	postA.ID = postAID
-	postA.BlogAlias = blogA.Alias
+	postA.BlogAlias = blogA.Username
 	postB := &model.Post{
-		BlogID: blogB.ID, AuthorID: user.ID, Slug: "b-post", Title: "B",
+		BlogID: blogB.ID, AuthorID: memberB.ID, Slug: "b-post", Title: "B",
 		ContentHTML: "<p>b</p>", ContentText: "b", Status: "published",
 		PublishedAt: "2026-02-03T04:05:06Z",
 	}
@@ -375,7 +374,7 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	postB.ID = postBID
-	postB.BlogAlias = blogB.Alias
+	postB.BlogAlias = blogB.Username
 
 	site.login(t)
 	resp, body := site.get(t, postA.Path())
@@ -393,11 +392,11 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 			t.Fatalf("%s was not cached", path)
 		}
 	}
-	cachePath("/" + blogA.Alias + "/")
-	cachePath("/" + blogB.Alias + "/")
+	cachePath("/" + blogA.Username + "/")
+	cachePath("/" + blogB.Username + "/")
 	cachePath("/")
 
-	commentResp, _ := site.postForm(t, "/comment/"+blogA.Alias+"/"+strconv.FormatInt(postA.ID, 10), url.Values{
+	commentResp, _ := site.postForm(t, "/comment/"+blogA.Username+"/"+strconv.FormatInt(postA.ID, 10), url.Values{
 		"csrf":    {csrf},
 		"content": {"a comment"},
 	})
@@ -405,11 +404,11 @@ func TestCommentInvalidatesOnlyItsBlogCache(t *testing.T) {
 		t.Fatalf("comment status = %d", commentResp.StatusCode)
 	}
 
-	if r, _ := getWith(t, anon, site.server.URL+"/"+blogA.Alias+"/", nil); r.Header.Get("X-Page-Cache") != "MISS" {
-		t.Fatalf("commented blog was not invalidated: %q", r.Header.Get("X-Page-Cache"))
+	if r, _ := getWith(t, anon, site.server.URL+"/"+blogA.Username+"/", nil); r.Header.Get("X-Page-Cache") != "MISS" {
+		t.Fatalf("commented profile was not invalidated: %q", r.Header.Get("X-Page-Cache"))
 	}
-	if r, _ := getWith(t, anon, site.server.URL+"/"+blogB.Alias+"/", nil); r.Header.Get("X-Page-Cache") != "HIT" {
-		t.Fatalf("unrelated blog cache was dropped: %q", r.Header.Get("X-Page-Cache"))
+	if r, _ := getWith(t, anon, site.server.URL+"/"+blogB.Username+"/", nil); r.Header.Get("X-Page-Cache") != "HIT" {
+		t.Fatalf("unrelated profile cache was dropped: %q", r.Header.Get("X-Page-Cache"))
 	}
 	if r, _ := getWith(t, anon, site.server.URL+"/", nil); r.Header.Get("X-Page-Cache") != "MISS" {
 		t.Fatalf("home page was not invalidated: %q", r.Header.Get("X-Page-Cache"))
@@ -422,7 +421,7 @@ func TestFeedAndSitemapCacheAndRevalidate(t *testing.T) {
 	blog, _ := publishPost(t, site, "hello", "Hello Feed")
 	client := freshClient()
 
-	for _, path := range []string{"/feed.xml", "/sitemap.xml", "/" + blog.Alias + "/feed/"} {
+	for _, path := range []string{"/feed.xml", "/sitemap.xml", "/" + blog.Username + "/feed/"} {
 		resp, _ := getWith(t, client, site.server.URL+path, nil)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s status = %d", path, resp.StatusCode)
@@ -454,7 +453,7 @@ func TestRenamedPostOldSlugRedirects(t *testing.T) {
 	site.bootstrap(t)
 	blog, post := publishPost(t, site, "old-slug", "Old Link")
 	client := freshClient()
-	base := site.server.URL + "/" + blog.Alias + "/"
+	base := site.server.URL + "/" + blog.Username + "/"
 
 	canonical := post.Path()
 	resp, _ := getWith(t, client, site.server.URL+canonical, nil)
@@ -506,7 +505,7 @@ func TestRenamedPostOldSlugRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	reused.ID = reusedID
-	reused.BlogAlias = blog.Alias
+	reused.BlogAlias = blog.Username
 	live, _ := getWith(t, client, base+"old-slug", nil)
 	if live.StatusCode != http.StatusMovedPermanently || live.Header.Get("Location") != reused.Path() {
 		t.Fatalf("reused slug redirect = %d %q, want %q", live.StatusCode, live.Header.Get("Location"), reused.Path())

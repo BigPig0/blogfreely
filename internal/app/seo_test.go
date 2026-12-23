@@ -32,7 +32,7 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.ID = id
-		p.BlogAlias = blog.Alias
+		p.BlogAlias = blog.Username
 		return p
 	}
 	p1 := makePost("first", "第一篇文章", "第一篇摘要", "2026-01-01T00:00:00Z",
@@ -70,8 +70,8 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 		t.Fatalf("llms.txt status = %d type = %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 	for _, want := range []string{
-		"# Test Site", "> A single-binary blog", blog.Title,
-		"http://example.test/" + blog.Alias + "/", p1.Title, p2.Title,
+		"# Test Site", "> A single-binary blog", blog.Name(),
+		"http://example.test/" + blog.Username + "/", p1.Title, p2.Title,
 		"http://example.test" + p2.Path(), "第二篇摘要", "/feed.xml", "/sitemap.xml",
 	} {
 		if !strings.Contains(llms, want) {
@@ -95,7 +95,7 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 	}
 
 	// Blog page carries Blog + ItemList JSON-LD.
-	resp, blogBody := site.get(t, "/"+blog.Alias+"/")
+	resp, blogBody := site.get(t, "/"+blog.Username+"/")
 	if resp.StatusCode != 200 {
 		t.Fatalf("blog status = %d", resp.StatusCode)
 	}
@@ -104,7 +104,7 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 			t.Errorf("blog page missing %q", want)
 		}
 	}
-	if !strings.Contains(blogBody, `href="/`+blog.Alias+`/feed.xml"`) {
+	if !strings.Contains(blogBody, `href="/`+blog.Username+`/feed.xml"`) {
 		t.Error("blog page lacks its own RSS autodiscovery link")
 	}
 
@@ -119,8 +119,8 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 		`"@type":"BlogPosting"`, `"@type":"BreadcrumbList"`,
 		`"image":"http://example.test/media/pic2.png"`,
 		`"keywords":"Go语言, SEO"`, `"inLanguage":"zh-CN"`,
-		`"isPartOf":{"@id":"http://example.test/` + blog.Alias + `/#blog"`,
-		`"url":"http://example.test/` + blog.Alias + `/"`,
+		`"isPartOf":{"@id":"http://example.test/` + blog.Username + `/#blog"`,
+		`"url":"http://example.test/` + blog.Username + `/"`,
 		`"wordCount":`, `"articleSection":"Test Site"`,
 		p1.Path(), "第一篇文章",
 	} {
@@ -137,7 +137,7 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 	for _, want := range []string{
 		`xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"`,
 		`<image:loc>http://example.test/media/pic2.png</image:loc>`,
-		`<loc>http://example.test/` + blog.Alias + `/2026/01/03/` + strconv.FormatInt(p2.ID, 10) + `</loc>`,
+		`<loc>http://example.test/` + blog.Username + `/2026/01/03/` + strconv.FormatInt(p2.ID, 10) + `</loc>`,
 		`<loc>http://example.test/tags/`,
 	} {
 		if !strings.Contains(sitemap, want) {
@@ -149,7 +149,7 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 	}
 
 	// Feeds add language, channel image and dc:creator.
-	for _, path := range []string{"/feed.xml", "/" + blog.Alias + "/feed.xml"} {
+	for _, path := range []string{"/feed.xml", "/" + blog.Username + "/feed.xml"} {
 		resp, feed := site.get(t, path)
 		if resp.StatusCode != 200 {
 			t.Fatalf("%s status = %d", path, resp.StatusCode)
@@ -166,7 +166,7 @@ func TestSEOEndpointsAndStructuredData(t *testing.T) {
 	}
 
 	// Search pages are noindex but still follow links.
-	for _, path := range []string{"/search?q=test", "/" + blog.Alias + "/search?q=test"} {
+	for _, path := range []string{"/search?q=test", "/" + blog.Username + "/search?q=test"} {
 		_, body := site.get(t, path)
 		if !strings.Contains(body, `<meta name="robots" content="noindex,follow">`) {
 			t.Errorf("%s is missing noindex robots meta", path)

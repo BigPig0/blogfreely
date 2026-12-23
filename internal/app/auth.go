@@ -1,8 +1,6 @@
 package app
 
 import (
-	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -73,7 +71,7 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 	case siteName == "" || username == "" || email == "" || password == "":
 		fail("error.required")
 		return
-	case !validUsername(username):
+	case !aliasAvailable(username):
 		fail("error.bad_request")
 		return
 	case !validEmail(email):
@@ -88,7 +86,7 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 		fail("error.server")
 		return
 	}
-	user := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: username,
+	user := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: siteName,
 		Role: "admin", Status: "active", Language: a.defaultLang(), EmailVerified: true}
 	id, err := a.store.CreateUser(user)
 	if err != nil {
@@ -97,9 +95,6 @@ func (a *App) setupPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user.ID = id
-	if _, err := a.createBlogForUser(user, siteName, "", a.defaultLang()); err != nil {
-		a.log.Error("setup create blog", "err", err)
-	}
 	_ = a.store.SetSetting("site_name", siteName)
 	if err := a.createSession(w, r, user); err != nil {
 		a.renderError(w, r, 500, "error.server")
@@ -239,7 +234,7 @@ func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
 	case username == "" || email == "" || password == "":
 		fail(400, "error.required")
 		return
-	case !validUsername(username):
+	case !aliasAvailable(username):
 		fail(400, "error.bad_request")
 		return
 	case !validEmail(email):
@@ -262,6 +257,11 @@ func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
 	}
 	user := &model.User{Username: username, Email: email, PasswordHash: hash, DisplayName: display,
 		Role: "author", Status: "active", Language: lang}
+	if err := a.initNewUserProfile(user); err != nil {
+		a.log.Error("register profile", "err", err)
+		fail(500, "error.server")
+		return
+	}
 	id, err := a.store.CreateUser(user)
 	if err != nil {
 		if db.IsUnique(err) {
@@ -277,9 +277,6 @@ func (a *App) registerPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user.ID = id
-	if _, err := a.createBlogForUser(user, username, "", lang); err != nil {
-		a.log.Error("register create blog", "err", err)
-	}
 	if err := a.createSession(w, r, user); err != nil {
 		fail(500, "error.server")
 		return
@@ -411,52 +408,33 @@ func (a *App) sendVerification(user *model.User, lang string) error {
 	return a.mail.Send(user.Email, subject, body, text, nil)
 }
 
-// createBlogForUser creates a blog with a unique alias and ActivityPub keys.
-// It is used for the initial blog of a new account; extra publications go
-// through the blog area, which enforces the account's blog policy.
-func (a *App) createBlogForUser(user *model.User, title, description, lang string) (*model.Blog, error) {
-	baseAlias := strings.ToLower(strings.TrimSpace(user.Username))
-	if !aliasAvailable(baseAlias) {
-		baseAlias = fmt.Sprintf("user-%d", user.ID)
+// initUserProfile fills the merged profile defaults and ActivityPub keys for
+// a new account. Every account is its own single profile/blog.
+func (a *App) initUserProfile(user *model.User) error {
+	if user.Theme == "" {
+		user.Theme = "default"
 	}
-	alias := baseAlias
-	for i := 2; i < 100; i++ {
-		if _, err := a.store.BlogByAlias(alias); errors.Is(err, sql.ErrNoRows) && aliasAvailable(alias) {
-			break
+	user.CommentsEnabled = true
+	user.CommentsModeration = true
+	user.CommentsGuest = false
+	if user.APEnabled {
+		if user.APPrivateKey == "" || user.APPublicKey == "" {
+			priv, pub, err := federation.GenerateKeyPair()
+			if err != nil {
+				return err
+			}
+			user.APPrivateKey, user.APPublicKey = priv, pub
 		}
-		alias = fmt.Sprintf("%s-%d", baseAlias, i)
+		return nil
 	}
-	return a.createBlogWithAlias(user, alias, title, description, lang)
+	return nil
 }
 
-// createBlogWithAlias creates a blog for an account with an explicit alias.
-// Callers that accept a user-supplied alias must validate it first.
-func (a *App) createBlogWithAlias(user *model.User, alias, title, description, lang string) (*model.Blog, error) {
-	if lang == "" {
-		lang = a.defaultLang()
-	}
-	b := &model.Blog{
-		OwnerID:     user.ID,
-		Alias:       alias,
-		Title:       title,
-		Description: description,
-		Theme:       "default",
-		Language:    lang,
-		APEnabled:   a.cfg.Federation.Enabled,
-	}
-	if b.APEnabled {
-		priv, pub, err := federation.GenerateKeyPair()
-		if err != nil {
-			return nil, err
-		}
-		b.APPrivateKey, b.APPublicKey = priv, pub
-	}
-	id, err := a.store.CreateBlog(b)
-	if err != nil {
-		return nil, err
-	}
-	b.ID = id
-	return b, nil
+// initNewUserProfile prepares defaults for an account created through the
+// normal signup/admin flows, including federation keys when enabled.
+func (a *App) initNewUserProfile(user *model.User) error {
+	user.APEnabled = a.cfg.Federation.Enabled
+	return a.initUserProfile(user)
 }
 
 // ---------- profile ----------
@@ -523,6 +501,33 @@ func (a *App) adminProfileSave(w http.ResponseWriter, r *http.Request) {
 		areaRedirect(w, r, "/profile?err=error.server")
 		return
 	}
+	if r.FormValue("settings_form") == "1" {
+		if th := r.FormValue("theme"); validThemeName(th) {
+			u.Theme = th
+		}
+		css, ok := sanitizeCustomCSS(r.FormValue("custom_css"))
+		if !ok {
+			areaRedirect(w, r, "/profile?err=error.bad_request")
+			return
+		}
+		u.CustomCSS = css
+		u.Description = trim(r.FormValue("description"), 500)
+		u.APEnabled = r.FormValue("ap_enabled") == "1"
+		u.CommentsEnabled = r.FormValue("comments_enabled") == "1"
+		u.CommentsGuest = r.FormValue("comments_guest") == "1"
+		u.CommentsModeration = r.FormValue("comments_moderation") == "1"
+		if u.APEnabled && (u.APPrivateKey == "" || u.APPublicKey == "") {
+			if priv, pub, err := federation.GenerateKeyPair(); err == nil {
+				u.APPrivateKey, u.APPublicKey = priv, pub
+				_ = a.store.SetBlogKeys(u.ID, priv, pub)
+			}
+		}
+		if err := a.store.UpdateUserSettings(u); err != nil {
+			areaRedirect(w, r, "/profile?err=error.server")
+			return
+		}
+	}
+	a.invalidateAllPages(r)
 	a.setCookie(w, langCookie, lang, 365*24*60*60)
 	if emailChanged && a.mail.Enabled() {
 		u.Email = email

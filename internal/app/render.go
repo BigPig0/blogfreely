@@ -280,7 +280,7 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, status int, name st
 		if p.Post != nil {
 			p.Title = p.Post.Title
 		} else if p.Blog != nil {
-			p.Title = p.Blog.Title
+			p.Title = p.Blog.Name()
 		} else {
 			p.Title = p.SiteName
 		}

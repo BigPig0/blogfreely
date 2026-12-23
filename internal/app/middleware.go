@@ -440,7 +440,7 @@ func (a *App) ownedBlog(user *model.User, alias string) (*model.Blog, bool) {
 	if err != nil {
 		return nil, false
 	}
-	if user.IsAdmin() || b.OwnerID == user.ID {
+	if user.IsAdmin() || b.ID == user.ID {
 		return b, true
 	}
 	return b, false

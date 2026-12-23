@@ -173,16 +173,16 @@ func TestTagLinksUseSlugsAndUnknownTagIs404(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post page status = %d", resp.StatusCode)
 	}
-	rawHref := "/" + blog.Alias + "/tag/" + slug
-	escapedHref := "/" + blog.Alias + "/tag/" + strings.ToLower(url.PathEscape(slug))
+	rawHref := "/" + blog.Username + "/tag/" + slug
+	escapedHref := "/" + blog.Username + "/tag/" + strings.ToLower(url.PathEscape(slug))
 	if !strings.Contains(body, `href="`+rawHref+`"`) && !strings.Contains(body, `href="`+escapedHref+`"`) {
 		t.Fatalf("post page missing tag link %q (or %q)", rawHref, escapedHref)
 	}
-	resp, _ = site.get(t, "/"+blog.Alias+"/tag/"+url.PathEscape(slug))
+	resp, _ = site.get(t, "/"+blog.Username+"/tag/"+url.PathEscape(slug))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tag page status = %d", resp.StatusCode)
 	}
-	resp, _ = site.get(t, "/"+blog.Alias+"/tag/does-not-exist")
+	resp, _ = site.get(t, "/"+blog.Username+"/tag/does-not-exist")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown tag status = %d, want 404", resp.StatusCode)
 	}

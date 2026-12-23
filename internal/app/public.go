@@ -203,10 +203,10 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 	followers, _ := a.store.CountFollowers(blog.ID)
 	u := currentUser(r)
 	isFollowing := false
-	if u != nil && u.ID != blog.OwnerID {
+	if u != nil && u.ID != blog.ID {
 		isFollowing, _ = a.store.IsFollowing(u.ID, blog.ID)
 	}
-	title := blog.Title
+	title := blog.Name()
 	if !strings.EqualFold(title, a.siteName()) {
 		title += " — " + a.siteName()
 	}
@@ -222,8 +222,8 @@ func (a *App) blogHome(w http.ResponseWriter, r *http.Request) {
 		Posts:          posts,
 		Pagination:     paginate(r, total, postsPerPage, page),
 		Followers:      followers,
-		Handle:         "@" + blog.Alias + "@" + a.host,
-		IsOwner:        u != nil && (u.IsAdmin() || u.ID == blog.OwnerID),
+		Handle:         "@" + blog.Username + "@" + a.host,
+		IsOwner:        u != nil && (u.IsAdmin() || u.ID == blog.ID),
 		IsFollowing:    isFollowing,
 		StructuredData: a.blogStructuredData(blog, posts),
 	})
@@ -245,7 +245,7 @@ func (a *App) blogSearch(w http.ResponseWriter, r *http.Request) {
 	q := store.NormalizeSearchQuery(r.URL.Query().Get("q"))
 	lang := currentLang(r)
 	p := &Page{
-		Title:       a.i18n.T(lang, "search.title") + " — " + blog.Title,
+		Title:       a.i18n.T(lang, "search.title") + " — " + blog.Name(),
 		Description: blog.Description,
 		Blog:        blog,
 		Query:       q,
@@ -311,7 +311,7 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		return
 	}
 	isFollowing := false
-	if u != nil && u.ID != blog.OwnerID {
+	if u != nil && u.ID != blog.ID {
 		isFollowing, _ = a.store.IsFollowing(u.ID, blog.ID)
 	}
 	tags, _ := a.store.TagsForPost(post.ID)
@@ -333,7 +333,7 @@ func (a *App) renderPost(w http.ResponseWriter, r *http.Request, post *model.Pos
 		lang = i18n.Normalize(blog.Language)
 	}
 	a.render(w, r, 200, "post", &Page{
-		Title:         post.Title + " — " + blog.Title,
+		Title:         post.Title + " — " + blog.Name(),
 		Description:   post.Summary,
 		Canonical:     a.abs(post.Path()),
 		Lang:          lang,
@@ -398,7 +398,7 @@ func (a *App) blogArchive(w http.ResponseWriter, r *http.Request) {
 	total, _ := a.store.CountPosts(blog.ID, "published", 0)
 	years, _ := a.store.PublishedYearsForBlog(blog.ID)
 	a.render(w, r, 200, "archive", &Page{
-		Title:      a.i18n.T(currentLang(r), "nav.archive") + " — " + blog.Title,
+		Title:      a.i18n.T(currentLang(r), "nav.archive") + " — " + blog.Name(),
 		Blog:       blog,
 		Posts:      posts,
 		Pagination: paginate(r, total, per, page),
@@ -443,7 +443,7 @@ func (a *App) blogTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.render(w, r, 200, "tag", &Page{
-		Title:      "#" + slug + " — " + blog.Title,
+		Title:      "#" + slug + " — " + blog.Name(),
 		Blog:       blog,
 		Posts:      posts,
 		Pagination: paginate(r, total, postsPerPage, page),

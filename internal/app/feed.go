@@ -29,8 +29,8 @@ func (a *App) blogFeed(w http.ResponseWriter, r *http.Request) {
 	if lang == "" {
 		lang = a.defaultLang()
 	}
-	a.writeFeed(w, r, blog.Title, blog.Description, a.abs("/"+blog.Alias+"/feed/"),
-		a.abs("/"+blog.Alias+"/"), lang, posts)
+	a.writeFeed(w, r, blog.Name(), blog.Description, a.abs("/"+blog.Username+"/feed/"),
+		a.abs("/"+blog.Username+"/"), lang, posts)
 }
 
 func (a *App) writeFeed(w http.ResponseWriter, r *http.Request, title, desc, self, link, lang string, posts []*model.Post) {
@@ -170,7 +170,7 @@ func (a *App) sitemap(w http.ResponseWriter, r *http.Request) {
 	writeURL(a.abs("/archive"), latest, "")
 	blogs, _ := a.store.ListBlogs()
 	for _, blog := range blogs {
-		writeURL(a.abs("/"+blog.Alias+"/"), blog.UpdatedAt, "")
+		writeURL(a.abs("/"+blog.Username+"/"), blog.UpdatedAt, "")
 	}
 	for _, p := range all {
 		writeURL(a.abs(p.Path()), p.UpdatedAt, firstImageURL(p.ContentHTML, a.cfg.BaseURL))

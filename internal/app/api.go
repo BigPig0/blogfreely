@@ -46,15 +46,12 @@ func (a *App) apiMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "authentication required"})
 		return
 	}
-	blogs := a.blogsFor(u)
-	out := make([]map[string]any, 0, len(blogs))
-	for _, b := range blogs {
-		out = append(out, map[string]any{"id": b.ID, "alias": b.Alias, "title": b.Title,
-			"description": b.Description, "url": "/" + b.Alias + "/"})
-	}
+	profile := map[string]any{"id": u.ID, "alias": u.Username, "title": u.Name(),
+		"description": u.Description, "url": "/" + u.Username + "/"}
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "email": u.Email, "name": u.Name(),
-		"role": u.Role, "language": u.Language, "blogs": out,
+		"role": u.Role, "language": u.Language, "description": u.Description,
+		"blogs": []map[string]any{profile},
 	})
 }
 
@@ -126,17 +123,14 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	var blog *model.Blog
-	var err error
-	if in.BlogID > 0 {
-		blog, err = a.store.BlogByID(in.BlogID)
-	} else if in.Blog != "" {
-		blog, err = a.store.BlogByAlias(in.Blog)
-	}
-	if err != nil || blog == nil || !a.canManageBlog(u, blog) {
-		writeJSON(w, 403, map[string]string{"error": "blog not found or forbidden"})
+	// Every account is its own profile/blog; a caller may repeat its own
+	// username/id for compatibility, but cannot publish as another profile.
+	if (in.BlogID > 0 && in.BlogID != u.ID) ||
+		(in.Blog != "" && !strings.EqualFold(in.Blog, u.Username)) {
+		writeJSON(w, 403, map[string]string{"error": "forbidden: you can only publish to your own profile"})
 		return
 	}
+	blog := u
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		writeJSON(w, 400, map[string]string{"error": "title is required"})
@@ -162,9 +156,9 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "slug may only contain lowercase letters, numbers and hyphens"})
 		return
 	}
-	slug = a.uniqueSlug(blog.ID, slug, 0)
+	slug = a.uniqueSlug(u.ID, slug, 0)
 	html, text := a.md.Render(content)
-	p := &model.Post{BlogID: blog.ID, AuthorID: u.ID, Slug: slug, Title: title,
+	p := &model.Post{BlogID: u.ID, AuthorID: u.ID, Slug: slug, Title: title,
 		Summary: strings.TrimSpace(in.Summary), ContentMD: content, ContentHTML: html,
 		ContentText: text, Status: status, Pinned: in.Pinned}
 	if status == "published" {
@@ -176,11 +170,11 @@ func (a *App) apiPostCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.ID = id
-	p.BlogAlias = blog.Alias
-	p.BlogTitle = blog.Title
-	p.AuthorName = blog.Title
+	p.BlogAlias = u.Username
+	p.BlogTitle = u.Name()
+	p.AuthorName = u.Name()
 	_ = a.store.SetPostTags(id, in.Tags)
-	a.invalidateBlogPages(r, blog.Alias)
+	a.invalidateBlogPages(r, u.Username)
 	if status == "published" {
 		a.onPostPublished(r, p, blog, true)
 	}
@@ -230,7 +224,7 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "slug may only contain lowercase letters, numbers and hyphens"})
 			return
 		}
-		p.Slug = a.uniqueSlug(p.BlogID, slug, p.ID)
+		p.Slug = a.uniqueSlug(p.AuthorID, slug, p.ID)
 	}
 	if in.Summary != nil {
 		p.Summary = *in.Summary
@@ -262,11 +256,11 @@ func (a *App) apiPostUpdate(w http.ResponseWriter, r *http.Request) {
 	if in.Tags != nil {
 		_ = a.store.SetPostTags(p.ID, *in.Tags)
 	}
-	blog, _ := a.store.BlogByID(p.BlogID)
+	blog, _ := a.store.BlogByID(p.AuthorID)
 	if blog != nil {
-		p.BlogAlias = blog.Alias
-		p.BlogTitle = blog.Title
-		a.invalidateBlogPages(r, blog.Alias)
+		p.BlogAlias = blog.Username
+		p.BlogTitle = blog.Name()
+		a.invalidateBlogPages(r, blog.Username)
 	}
 	if p.Status == "published" {
 		a.onPostPublished(r, p, blog, !wasPublished)
@@ -297,7 +291,7 @@ func (a *App) apiPostDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.APID != "" {
-		if blog, err := a.store.BlogByID(p.BlogID); err == nil {
+		if blog, err := a.store.BlogByID(p.AuthorID); err == nil {
 			a.federateDelete(p, blog)
 		}
 	}
@@ -328,8 +322,8 @@ func (a *App) apiCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"code": 200, "data": map[string]any{
-		"id": b.ID, "alias": b.Alias, "title": b.Title, "description": b.Description,
-		"url": "/" + b.Alias + "/",
+		"id": b.ID, "alias": b.Username, "title": b.Name(), "description": b.Description,
+		"url": "/" + b.Username + "/",
 	}})
 }
 
@@ -361,8 +355,8 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, err := a.store.BlogByAlias(r.PathValue("alias"))
-	if err != nil || !a.canManageBlog(u, b) {
-		writeJSON(w, 403, map[string]any{"code": 403, "error_msg": "forbidden"})
+	if err != nil || b.ID != u.ID {
+		writeJSON(w, 403, map[string]any{"code": 403, "error_msg": "forbidden: you can only publish to your own profile"})
 		return
 	}
 	var in struct {
@@ -406,10 +400,10 @@ func (a *App) apiCollectionPostCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.ID = id
-	p.BlogAlias = b.Alias
-	p.BlogTitle = b.Title
-	p.AuthorName = b.Title
-	a.invalidateBlogPages(r, b.Alias)
+	p.BlogAlias = b.Username
+	p.BlogTitle = b.Name()
+	p.AuthorName = b.Name()
+	a.invalidateBlogPages(r, b.Username)
 	a.onPostPublished(r, p, b, true)
 	writeJSON(w, 201, map[string]any{"code": 201, "data": map[string]any{
 		"id": id, "slug": slug, "title": p.Title, "body": p.ContentMD,

@@ -19,7 +19,7 @@ var schema string
 
 // SchemaVersion is the current on-disk schema version. Snapshots created by a
 // different version are rejected before they replace a live database.
-const SchemaVersion = "1"
+const SchemaVersion = "2"
 
 // Open creates the database file if needed, enables WAL and applies the
 // schema. The path may be relative.
@@ -50,13 +50,20 @@ func Open(path string) (*sql.DB, error) {
 		database.Close()
 		return nil, err
 	}
+	migrated, err := migrate(database)
+	if err != nil {
+		database.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	if _, err := database.Exec(schema); err != nil {
 		database.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	if err := migrate(database); err != nil {
-		database.Close()
-		return nil, fmt.Errorf("migrate schema: %w", err)
+	if migrated {
+		if err := RebuildSearch(database); err != nil {
+			database.Close()
+			return nil, fmt.Errorf("rebuild search: %w", err)
+		}
 	}
 	if _, err := database.Exec(`INSERT INTO schema_meta(key, value) VALUES('version',?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, SchemaVersion); err != nil {
@@ -147,38 +154,11 @@ func recoverInterruptedRestore(path string) error {
 	return nil
 }
 
-// migrate adds columns introduced after the initial schema. CREATE TABLE IF
-// NOT EXISTS does not alter existing databases, so new user policy columns
-// are added explicitly when missing.
-func migrate(database *sql.DB) error {
-	for _, m := range []struct {
-		table, column, definition string
-	}{
-		{"users", "can_create_blogs", `INTEGER NOT NULL DEFAULT 0`},
-		{"users", "max_blogs", `INTEGER NOT NULL DEFAULT 1`},
-		{"users", "created_by_admin", `INTEGER NOT NULL DEFAULT 0`},
-		{"posts", "scheduled_at", `TEXT NOT NULL DEFAULT ''`},
-		{"blogs", "comments_enabled", `INTEGER NOT NULL DEFAULT 1`},
-		{"blogs", "comments_guest", `INTEGER NOT NULL DEFAULT 0`},
-		{"blogs", "comments_moderation", `INTEGER NOT NULL DEFAULT 1`},
-		{"api_tokens", "token_value", `TEXT NOT NULL DEFAULT ''`},
-	} {
-		added, err := addColumnIfMissing(database, m.table, m.column, m.definition)
-		if err != nil {
-			return err
-		}
-		// The comment switches used to be site-wide settings. Existing blogs
-		// inherit the value that was in effect until they get their own.
-		if added && m.table == "blogs" {
-			if _, err := database.Exec(`UPDATE blogs SET `+m.column+` = CAST((
-				SELECT value FROM settings WHERE key=?
-			) AS INTEGER) WHERE EXISTS (SELECT 1 FROM settings WHERE key=?)`,
-				m.column, m.column); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+// migrate upgrades legacy databases. The current schema is already applied by
+// the caller with CREATE TABLE IF NOT EXISTS; old users+blogs databases are
+// folded into the merged account/profile layout here.
+func migrate(database *sql.DB) (bool, error) {
+	return mergeLegacySchema(database)
 }
 
 // addColumnIfMissing applies an additive migration. CREATE TABLE IF NOT
@@ -260,7 +240,7 @@ func Verify(path string) error {
 	}
 
 	for _, table := range []string{
-		"schema_meta", "users", "blogs", "posts", "comments", "settings", "media",
+		"schema_meta", "users", "posts", "comments", "settings", "media", "follows",
 	} {
 		var n int
 		if err := database.QueryRow(`SELECT count(*) FROM sqlite_master

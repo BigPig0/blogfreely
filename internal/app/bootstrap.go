@@ -20,7 +20,7 @@ func (a *App) Bootstrap(siteName, username, email, password string) error {
 	}
 	username = strings.TrimSpace(username)
 	email = strings.ToLower(strings.TrimSpace(email))
-	if siteName == "" || !validUsername(username) || !validEmail(email) || len(password) < 8 {
+	if siteName == "" || !aliasAvailable(username) || !validEmail(email) || len(password) < 8 {
 		return errors.New("site name, valid username, valid email and a password of at least 8 characters are required")
 	}
 	hash, err := security.HashPassword(password)
@@ -28,17 +28,17 @@ func (a *App) Bootstrap(siteName, username, email, password string) error {
 		return err
 	}
 	u := &model.User{
-		Username: username, Email: email, PasswordHash: hash, DisplayName: username,
+		Username: username, Email: email, PasswordHash: hash, DisplayName: siteName,
 		Role: "admin", Status: "active", Language: a.defaultLang(), EmailVerified: true,
 		CreatedByAdmin: true,
+	}
+	if err := a.initNewUserProfile(u); err != nil {
+		return err
 	}
 	id, err := a.store.CreateUser(u)
 	if err != nil {
 		return err
 	}
 	u.ID = id
-	if _, err := a.createBlogForUser(u, siteName, "", a.defaultLang()); err != nil {
-		return err
-	}
 	return a.store.SetSetting("site_name", siteName)
 }

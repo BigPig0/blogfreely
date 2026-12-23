@@ -9,13 +9,14 @@
 
 单二进制的博客、评论与搜索平台，用 Go 编写，数据存 SQLite。一个可执行文件即可运行完整站点：模板、样式、脚本与语言包全部编译内嵌，无外部服务依赖。
 
-多用户多博客：普通账号默认一个博客，管理员可为各账号设置博客配额；“我的博客”支持创建、编辑和删除博客，每个博客可独立设置评论开关、游客评论与先审后发。作者身份与博客合一：文章作者名直接使用博客名（与 X 的账号显示名逻辑一致，博客名就是作者名）；评论使用登录账号的昵称（显示名，未设置则用户名），游客评论填写昵称。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug，永久链接为 `/{博客别名}/YYYY/MM/DD/{文章ID}`（按 UTC 发布日期，未发布文章按创建日期）。读者可注册登录、评论、关注博客、按标签/归档浏览，亦可全站或按博客搜索（带结果总数与分页）。
+类 X 的账号即主页设计：账号与博客已合并，一个账号只有一个主页/博客，不再存在一个用户管理多个博客。用户名就是公开别名（`/{用户名}/`），账号昵称就是主页/博客名称；文章作者名直接使用该名称，评论使用账号昵称。主页可独立设置简介、主题、自定义 CSS、评论开关、游客评论与先审后发及 ActivityPub。写作支持 Markdown 与所见即所得双模式（Toast UI Editor，含 Emoji 选择器与图片直传媒体库），文章可置顶、打标签、生成拼音 slug，永久链接为 `/{用户名}/YYYY/MM/DD/{文章ID}`（按 UTC 发布日期，未发布文章按创建日期）。读者可注册登录、评论、关注账号主页、按标签/归档浏览，亦可全站或按主页搜索（带结果总数与分页）。
 
 ## 功能
 
+* 数据模型：`users` 表合并账号与主页字段，`posts.author_id`、`follows`、`ap_*` 直接关联账号；启动时自动把旧版 `users + blogs` 数据库迁移为单表模型（schema version 2），已有账号保留其同名主页及文章归属。
 * 部署：单二进制 + SQLite，模板/静态资源 `go:embed` 内嵌；`/healthz` 健康检查；支持反向代理（`X-Real-IP` / `X-Forwarded-For`）
 * 写作：Markdown 渲染（goldmark）+ 消毒（bluemonday），自动 slug（含拼音，用于 API/MCP 兼容与内部唯一标识）、永久链接 `/{博客别名}/YYYY/MM/DD/{文章ID}`、旧的 `/{博客别名}/{slug}` 与改名前的历史 slug 均 301 到当前永久链接、标签、置顶、定时发布（UTC）与修订历史（每篇保留 20 版，可一键恢复）
-* 评论：每个博客独立设置评论开关、游客评论与先审后发，支持审核、回复与删除；登录用户评论使用账号昵称；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
+* 评论：每个账号主页独立设置评论开关、游客评论与先审后发，支持审核、回复与删除；登录用户评论使用账号昵称；蜜罐、限流、同 IP 重复提交去重与链接农场自动转待审
 * 分享与 SEO：Open Graph / Twitter Card，自动从正文首图生成分享图；文章页输出 schema.org `BlogPosting` + `BreadcrumbList` JSON-LD，首页 `WebSite` + `SearchAction`，博客页 `Blog` + `ItemList`，并带 `og:image`、语言、标签关键词、字数与相关文章/上一篇下一篇内链（CSP 内容哈希放行）；搜索页 `noindex,follow`，文章页 `max-image-preview:large`
 * 订阅：邮件订阅（双确认）与 Newsletter 群发，订阅者 CSV 导出；SMTP 未启用时邮件功能自动降级
 * 联邦：ActivityPub（WebFinger、NodeInfo 2.1、Actor/Outbox/Followers/Inbox、HTTP Signature）
@@ -252,7 +253,7 @@ WAL 回放覆盖新数据）。应用快照后，备节点保留自身的 `sync_
 工具：`list_blogs`、`list_posts`、`get_post`、`create_post`（Markdown，默认发布，
 可传 `status: "draft"`）、`update_post`、`delete_post`、`create_comment`
 （`blog` + `slug` + `content`，可带 `parent_id` 回复；评论作者为账号昵称）、`list_comments`。
-管理员令牌额外可见并调用 `create_user`（创建普通作者账号及其首个博客：用户名、邮箱、密码、显示昵称、博客别名/名称/简介、语言）；普通用户的 `tools/list` 不返回该工具，直接调用也会被拒绝。
+管理员令牌额外可见并调用 `create_user`（创建普通作者账号/主页：用户名、邮箱、密码、显示昵称（即主页名）、简介、语言）；普通用户的 `tools/list` 不返回该工具，直接调用也会被拒绝。`list_blogs` 只返回当前账号自己的主页。
 
 Agent 配置示例（支持 HTTP MCP 的客户端）：
 

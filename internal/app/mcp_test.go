@@ -235,9 +235,9 @@ func TestMCPMemberPermissions(t *testing.T) {
 	member := site.createMember(t, "writer", "writer-password")
 	memberToken := apiTokenFor(t, site, member.ID, "member-agent")
 
-	// member owns no blog
+	// every account is its own single profile/blog
 	text, isErr := mcpTool(t, site, memberToken, "list_blogs", map[string]any{})
-	if isErr || strings.TrimSpace(text) != "[]" {
+	if isErr || !strings.Contains(text, `"alias": "writer"`) {
 		t.Fatalf("member list_blogs = %q (err=%v)", text, isErr)
 	}
 
@@ -329,8 +329,7 @@ func TestMCPCreateUserAdminOnly(t *testing.T) {
 	// Admin creates a member with a named blog in one call.
 	text, isErr := mcpTool(t, site, adminToken, "create_user", map[string]any{
 		"username": "breeze", "email": "breeze@example.com", "password": "breeze-pass-123",
-		"display_name": "江上清风", "blog_alias": "breeze", "blog_title": "江上清风",
-		"blog_description": "取之无禁，用之不竭。", "language": "zh-CN",
+		"display_name": "江上清风", "description": "取之无禁，用之不竭。", "language": "zh-CN",
 	})
 	if isErr {
 		t.Fatalf("create_user failed: %s", text)
@@ -357,8 +356,7 @@ func TestMCPCreateUserAdminOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Role != "author" || !u.CreatedByAdmin || !u.EmailVerified || u.Language != "zh-CN" ||
-		u.CanCreateBlogs {
+	if u.Role != "author" || !u.CreatedByAdmin || !u.EmailVerified || u.Language != "zh-CN" {
 		t.Fatalf("new user flags = %+v", u)
 	}
 	if !security.VerifyPassword(u.PasswordHash, "breeze-pass-123") {
@@ -368,7 +366,7 @@ func TestMCPCreateUserAdminOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if blog.OwnerID != u.ID || blog.Title != "江上清风" || blog.Language != "zh-CN" {
+	if blog.ID != u.ID || blog.Name() != "江上清风" || blog.Language != "zh-CN" {
 		t.Fatalf("new blog = %+v", blog)
 	}
 	if resp, body := site.get(t, "/breeze/"); resp.StatusCode != 200 || !strings.Contains(body, "江上清风") {
@@ -379,7 +377,7 @@ func TestMCPCreateUserAdminOnly(t *testing.T) {
 	// cannot see admin tools.
 	text, isErr = mcpTool(t, site, adminToken, "create_user", map[string]any{
 		"username": "breeze", "email": "other@example.com", "password": "password123",
-		"blog_title": "Other",
+		"display_name": "Other",
 	})
 	if !isErr || !strings.Contains(text, "already taken") {
 		t.Fatalf("duplicate create_user = %q (err=%v)", text, isErr)
@@ -403,7 +401,7 @@ func TestMCPCommentsUseNickname(t *testing.T) {
 	blog := blogs[0]
 
 	text, isErr := mcpTool(t, site, adminToken, "create_post", map[string]any{
-		"blog": blog.Alias, "title": "MCP nickname", "content": "body",
+		"blog": blog.Username, "title": "MCP nickname", "content": "body",
 	})
 	if isErr {
 		t.Fatalf("create_post failed: %s", text)
@@ -416,13 +414,13 @@ func TestMCPCommentsUseNickname(t *testing.T) {
 	}
 	// extra "as" arguments are ignored: comments always use the nickname
 	text, isErr = mcpTool(t, site, adminToken, "create_comment", map[string]any{
-		"blog": blog.Alias, "slug": created.Slug, "content": "hello", "as": "whatever",
+		"blog": blog.Username, "slug": created.Slug, "content": "hello", "as": "whatever",
 	})
 	if isErr {
 		t.Fatalf("create_comment failed: %s", text)
 	}
 	text, isErr = mcpTool(t, site, adminToken, "list_comments", map[string]any{
-		"blog": blog.Alias, "slug": created.Slug,
+		"blog": blog.Username, "slug": created.Slug,
 	})
 	if isErr {
 		t.Fatalf("list_comments failed: %s", text)
